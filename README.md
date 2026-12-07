@@ -8,17 +8,18 @@ A load-balanced inference service written in Go. A gateway routes requests acros
 
 Requires Go 1.22 or newer.
 
-Start a fake worker, which answers `POST /embed` with dummy vectors:
+Start one or more fake workers, which answer `POST /embed` with dummy vectors:
 
 ```
 go run ./cmd/fakeworker -addr :9000
+go run ./cmd/fakeworker -addr :9001
 ```
 
-Start the gateway in front of it. Every request except `/healthz` is forwarded to the
-URL given by `-backend`:
+Start the gateway in front of them. `-backend` takes a comma-separated list of URLs.
+Every request except `/healthz` is forwarded to one of them in round-robin order:
 
 ```
-go run ./cmd/gateway -addr :8080 -backend http://localhost:9000
+go run ./cmd/gateway -addr :8080 -backend http://localhost:9000,http://localhost:9001
 curl localhost:8080/healthz
 curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 ```
