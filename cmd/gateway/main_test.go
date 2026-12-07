@@ -15,11 +15,20 @@ import (
 	"time"
 )
 
+func mustMux(t *testing.T, urls []*url.URL, policy string, timeout time.Duration) *http.ServeMux {
+	t.Helper()
+	mux, err := newMux(urls, policy, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mux
+}
+
 func TestHealthz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, 0).ServeHTTP(rec, req)
+	mustMux(t, []*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, "round-robin", 0).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -39,7 +48,7 @@ func TestProxyForwardsToBackend(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	gw := httptest.NewServer(newMux([]*url.URL{u}, 0))
+	gw := httptest.NewServer(mustMux(t, []*url.URL{u}, "round-robin", 0))
 	defer gw.Close()
 
 	resp, err := http.Post(gw.URL+"/v1/embed", "application/json", strings.NewReader(`{"x":1}`))
@@ -69,7 +78,7 @@ func TestHealthzNotForwarded(t *testing.T) {
 
 	u, _ := url.Parse(backend.URL)
 	rec := httptest.NewRecorder()
-	newMux([]*url.URL{u}, 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	mustMux(t, []*url.URL{u}, "round-robin", 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	if rec.Code != http.StatusOK || hits != 0 {
 		t.Fatalf("status = %d, backend hits = %d; want 200 and 0", rec.Code, hits)
@@ -82,7 +91,7 @@ func TestProxyBackendDown(t *testing.T) {
 	backend.Close()
 
 	rec := httptest.NewRecorder()
-	newMux([]*url.URL{u}, 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
+	mustMux(t, []*url.URL{u}, "round-robin", 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
 
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
@@ -101,7 +110,7 @@ func TestRoundRobinSpreadsRequests(t *testing.T) {
 		urls = append(urls, u)
 	}
 
-	gw := httptest.NewServer(newMux(urls, 0))
+	gw := httptest.NewServer(mustMux(t, urls, "round-robin", 0))
 	defer gw.Close()
 
 	var order []string
@@ -202,7 +211,7 @@ func TestProxyUpstreamTimeout(t *testing.T) {
 	u, _ := url.Parse(backend.URL)
 	rec := httptest.NewRecorder()
 	start := time.Now()
-	newMux([]*url.URL{u}, 50*time.Millisecond).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
+	mustMux(t, []*url.URL{u}, "round-robin", 50*time.Millisecond).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
 
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusGatewayTimeout)
@@ -220,7 +229,7 @@ func TestProxyFastBackendWithinTimeout(t *testing.T) {
 
 	u, _ := url.Parse(backend.URL)
 	rec := httptest.NewRecorder()
-	newMux([]*url.URL{u}, time.Second).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
+	mustMux(t, []*url.URL{u}, "round-robin", time.Second).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
 
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("got %d %q, want 200 \"ok\"", rec.Code, rec.Body.String())
@@ -255,5 +264,85 @@ func TestLogRequestsDefaultStatus(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "status=200") {
 		t.Errorf("log line %q missing status=200", buf.String())
+	}
+}
+
+func TestLeastConnPicksFewestInFlight(t *testing.T) {
+	bs := []*backend{{}, {}, {}}
+	bs[0].inflight.Store(3)
+	bs[1].inflight.Store(1)
+	bs[2].inflight.Store(2)
+	lc := &leastConn{backends: bs}
+
+	for i := 0; i < 5; i++ {
+		if got := lc.pick(); got != bs[1] {
+			t.Fatalf("pick %d chose backend with %d in flight, want the one with 1", i, got.inflight.Load())
+		}
+	}
+}
+
+func TestLeastConnSpreadsTies(t *testing.T) {
+	bs := []*backend{{}, {}, {}}
+	lc := &leastConn{backends: bs}
+	seen := map[*backend]bool{}
+	for i := 0; i < 3; i++ {
+		seen[lc.pick()] = true
+	}
+	if len(seen) != 3 {
+		t.Fatalf("idle backends picked %d distinct times out of 3, want all 3", len(seen))
+	}
+}
+
+func TestLeastConnAvoidsBusyBackend(t *testing.T) {
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		io.WriteString(w, "slow")
+	}))
+	defer slow.Close()
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "fast")
+	}))
+	defer fast.Close()
+
+	su, _ := url.Parse(slow.URL)
+	fu, _ := url.Parse(fast.URL)
+	gw := httptest.NewServer(mustMux(t, []*url.URL{su, fu}, "least-conn", 0))
+	defer gw.Close()
+
+	// The first pick starts at backend 0, so this request parks on the slow one.
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.Get(gw.URL + "/embed")
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	<-arrived
+
+	for i := 0; i < 4; i++ {
+		resp, err := http.Get(gw.URL + "/embed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "fast" {
+			t.Errorf("request %d went to %q while the slow backend was busy", i, body)
+		}
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnknownPolicy(t *testing.T) {
+	if _, err := newMux([]*url.URL{{Scheme: "http", Host: "a:1"}}, "random", 0); err == nil {
+		t.Fatal("newMux with unknown policy: want error")
 	}
 }

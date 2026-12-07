@@ -16,8 +16,14 @@ import (
 )
 
 type backend struct {
-	url   *url.URL
-	proxy *httputil.ReverseProxy
+	url      *url.URL
+	proxy    *httputil.ReverseProxy
+	inflight atomic.Int64
+}
+
+// picker chooses the backend for the next request.
+type picker interface {
+	pick() *backend
 }
 
 // roundRobin hands out backends in turn. It is safe for concurrent use.
@@ -29,6 +35,37 @@ type roundRobin struct {
 func (rr *roundRobin) pick() *backend {
 	n := rr.next.Add(1) - 1
 	return rr.backends[n%uint64(len(rr.backends))]
+}
+
+// leastConn picks the backend with the fewest requests in flight. The scan starts
+// at a rotating offset so ties are spread evenly instead of always going to the
+// first backend.
+type leastConn struct {
+	backends []*backend
+	next     atomic.Uint64
+}
+
+func (lc *leastConn) pick() *backend {
+	n := uint64(len(lc.backends))
+	start := lc.next.Add(1) - 1
+	best := lc.backends[start%n]
+	for i := uint64(1); i < n; i++ {
+		b := lc.backends[(start+i)%n]
+		if b.inflight.Load() < best.inflight.Load() {
+			best = b
+		}
+	}
+	return best
+}
+
+func newPicker(policy string, backends []*backend) (picker, error) {
+	switch policy {
+	case "round-robin":
+		return &roundRobin{backends: backends}, nil
+	case "least-conn":
+		return &leastConn{backends: backends}, nil
+	}
+	return nil, fmt.Errorf("unknown policy %q: want round-robin or least-conn", policy)
 }
 
 // proxyError returns an error handler for one backend. It answers 504 when the
@@ -88,12 +125,16 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 }
 
 // newMux builds the gateway handler. A timeout of zero means no upstream timeout.
-func newMux(urls []*url.URL, timeout time.Duration) *http.ServeMux {
-	rr := &roundRobin{}
+func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, error) {
+	var backends []*backend
 	for _, u := range urls {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.ErrorHandler = proxyError(u)
-		rr.backends = append(rr.backends, &backend{url: u, proxy: p})
+		backends = append(backends, &backend{url: u, proxy: p})
+	}
+	pk, err := newPicker(policy, backends)
+	if err != nil {
+		return nil, err
 	}
 
 	mux := http.NewServeMux()
@@ -107,9 +148,12 @@ func newMux(urls []*url.URL, timeout time.Duration) *http.ServeMux {
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		rr.pick().proxy.ServeHTTP(w, r)
+		b := pk.pick()
+		b.inflight.Add(1)
+		defer b.inflight.Add(-1)
+		b.proxy.ServeHTTP(w, r)
 	})
-	return mux
+	return mux, nil
 }
 
 // parseBackends parses a comma-separated list of backend URLs.
@@ -135,6 +179,7 @@ func parseBackends(s string) ([]*url.URL, error) {
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
+	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	flag.Parse()
 
@@ -149,13 +194,18 @@ func main() {
 		fatal(err.Error())
 	}
 
+	mux, err := newMux(backends, *policy, *timeout)
+	if err != nil {
+		fatal(err.Error())
+	}
+
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           logRequests(logger, newMux(backends, *timeout)),
+		Handler:           logRequests(logger, mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "timeout", *timeout)
+	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "policy", *policy, "timeout", *timeout)
 	if err := srv.ListenAndServe(); err != nil {
 		fatal(err.Error())
 	}
