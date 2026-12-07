@@ -6,7 +6,12 @@ A load-balanced inference service written in Go. A gateway routes requests acros
 
 ## Running
 
-Not runnable yet. Instructions will be added once the first components land.
+Requires Go 1.22 or newer.
+
+```
+go run . -addr :8080
+curl localhost:8080/healthz
+```
 
 ## License
 
