@@ -10,13 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHealthz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}).ServeHTTP(rec, req)
+	newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, 0).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -36,7 +37,7 @@ func TestProxyForwardsToBackend(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	gw := httptest.NewServer(newMux([]*url.URL{u}))
+	gw := httptest.NewServer(newMux([]*url.URL{u}, 0))
 	defer gw.Close()
 
 	resp, err := http.Post(gw.URL+"/v1/embed", "application/json", strings.NewReader(`{"x":1}`))
@@ -66,7 +67,7 @@ func TestHealthzNotForwarded(t *testing.T) {
 
 	u, _ := url.Parse(backend.URL)
 	rec := httptest.NewRecorder()
-	newMux([]*url.URL{u}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newMux([]*url.URL{u}, 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	if rec.Code != http.StatusOK || hits != 0 {
 		t.Fatalf("status = %d, backend hits = %d; want 200 and 0", rec.Code, hits)
@@ -79,7 +80,7 @@ func TestProxyBackendDown(t *testing.T) {
 	backend.Close()
 
 	rec := httptest.NewRecorder()
-	newMux([]*url.URL{u}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
+	newMux([]*url.URL{u}, 0).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
 
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
@@ -98,7 +99,7 @@ func TestRoundRobinSpreadsRequests(t *testing.T) {
 		urls = append(urls, u)
 	}
 
-	gw := httptest.NewServer(newMux(urls))
+	gw := httptest.NewServer(newMux(urls, 0))
 	defer gw.Close()
 
 	var order []string
@@ -184,5 +185,42 @@ func TestParseBackends(t *testing.T) {
 		if strings.Join(gotStr, " ") != strings.Join(tt.want, " ") {
 			t.Errorf("parseBackends(%q) = %v, want %v", tt.in, gotStr, tt.want)
 		}
+	}
+}
+
+func TestProxyUpstreamTimeout(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	newMux([]*url.URL{u}, 50*time.Millisecond).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
+
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusGatewayTimeout)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("request took %v, timeout was not applied", d)
+	}
+}
+
+func TestProxyFastBackendWithinTimeout(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok")
+	}))
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	rec := httptest.NewRecorder()
+	newMux([]*url.URL{u}, time.Second).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+		t.Fatalf("got %d %q, want 200 \"ok\"", rec.Code, rec.Body.String())
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,10 +30,24 @@ func (rr *roundRobin) pick() *backend {
 	return rr.backends[n%uint64(len(rr.backends))]
 }
 
-func newMux(urls []*url.URL) *http.ServeMux {
+// proxyError answers 504 when the upstream timeout fired and 502 for any other
+// failure to get a response from the backend.
+func proxyError(w http.ResponseWriter, r *http.Request, err error) {
+	status := http.StatusBadGateway
+	if errors.Is(err, context.DeadlineExceeded) {
+		status = http.StatusGatewayTimeout
+	}
+	log.Printf("proxy error: %s %s: %v", r.Method, r.URL.Path, err)
+	http.Error(w, http.StatusText(status), status)
+}
+
+// newMux builds the gateway handler. A timeout of zero means no upstream timeout.
+func newMux(urls []*url.URL, timeout time.Duration) *http.ServeMux {
 	rr := &roundRobin{}
 	for _, u := range urls {
-		rr.backends = append(rr.backends, &backend{url: u, proxy: httputil.NewSingleHostReverseProxy(u)})
+		p := httputil.NewSingleHostReverseProxy(u)
+		p.ErrorHandler = proxyError
+		rr.backends = append(rr.backends, &backend{url: u, proxy: p})
 	}
 
 	mux := http.NewServeMux()
@@ -41,6 +56,11 @@ func newMux(urls []*url.URL) *http.ServeMux {
 		w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if timeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		rr.pick().proxy.ServeHTTP(w, r)
 	})
 	return mux
@@ -69,6 +89,7 @@ func parseBackends(s string) ([]*url.URL, error) {
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
+	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	flag.Parse()
 
 	if *backendFlag == "" {
@@ -81,7 +102,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           newMux(backends),
+		Handler:           newMux(backends, *timeout),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
