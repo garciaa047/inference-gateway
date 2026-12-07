@@ -16,13 +16,17 @@ go run ./cmd/fakeworker -addr :9001
 ```
 
 Start the gateway in front of them. `-backend` takes a comma-separated list of URLs.
-Every request except `/healthz` is forwarded to one of them in round-robin order:
+Every request except `/healthz` is forwarded to one of them:
 
 ```
 go run ./cmd/gateway -addr :8080 -backend http://localhost:9000,http://localhost:9001
 curl localhost:8080/healthz
 curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 ```
+
+Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default, or
+`least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
+A backend that times out gets a 504, one that can't be reached a 502.
 
 Run the tests with `go test ./...`.
 
