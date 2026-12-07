@@ -8,8 +8,10 @@ A load-balanced inference service written in Go. A gateway routes requests acros
 
 Requires Go 1.22 or newer.
 
+The gateway forwards every request except `/healthz` to the URL given by `-backend`.
+
 ```
-go run . -addr :8080
+go run . -addr :8080 -backend http://localhost:9000
 curl localhost:8080/healthz
 ```
 
