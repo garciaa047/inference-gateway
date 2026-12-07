@@ -11,62 +11,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"github.com/garciaa047/inference-gateway/internal/balancer"
 )
-
-type backend struct {
-	url      *url.URL
-	proxy    *httputil.ReverseProxy
-	inflight atomic.Int64
-}
-
-// picker chooses the backend for the next request.
-type picker interface {
-	pick() *backend
-}
-
-// roundRobin hands out backends in turn. It is safe for concurrent use.
-type roundRobin struct {
-	backends []*backend
-	next     atomic.Uint64
-}
-
-func (rr *roundRobin) pick() *backend {
-	n := rr.next.Add(1) - 1
-	return rr.backends[n%uint64(len(rr.backends))]
-}
-
-// leastConn picks the backend with the fewest requests in flight. The scan starts
-// at a rotating offset so ties are spread evenly instead of always going to the
-// first backend.
-type leastConn struct {
-	backends []*backend
-	next     atomic.Uint64
-}
-
-func (lc *leastConn) pick() *backend {
-	n := uint64(len(lc.backends))
-	start := lc.next.Add(1) - 1
-	best := lc.backends[start%n]
-	for i := uint64(1); i < n; i++ {
-		b := lc.backends[(start+i)%n]
-		if b.inflight.Load() < best.inflight.Load() {
-			best = b
-		}
-	}
-	return best
-}
-
-func newPicker(policy string, backends []*backend) (picker, error) {
-	switch policy {
-	case "round-robin":
-		return &roundRobin{backends: backends}, nil
-	case "least-conn":
-		return &leastConn{backends: backends}, nil
-	}
-	return nil, fmt.Errorf("unknown policy %q: want round-robin or least-conn", policy)
-}
 
 // proxyError returns an error handler for one backend. It answers 504 when the
 // upstream timeout fired and 502 for any other failure to get a response.
@@ -126,13 +74,13 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 
 // newMux builds the gateway handler. A timeout of zero means no upstream timeout.
 func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, error) {
-	var backends []*backend
+	var backends []*balancer.Backend
 	for _, u := range urls {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.ErrorHandler = proxyError(u)
-		backends = append(backends, &backend{url: u, proxy: p})
+		backends = append(backends, &balancer.Backend{URL: u, Handler: p})
 	}
-	pk, err := newPicker(policy, backends)
+	bal, err := balancer.New(policy, backends)
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +96,7 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeM
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		b := pk.pick()
-		b.inflight.Add(1)
-		defer b.inflight.Add(-1)
-		b.proxy.ServeHTTP(w, r)
+		bal.Pick().ServeHTTP(w, r)
 	})
 	return mux, nil
 }

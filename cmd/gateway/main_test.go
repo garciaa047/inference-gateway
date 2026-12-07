@@ -9,8 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -136,33 +134,6 @@ func TestRoundRobinSpreadsRequests(t *testing.T) {
 	}
 }
 
-func TestRoundRobinConcurrent(t *testing.T) {
-	rr := &roundRobin{backends: []*backend{{}, {}, {}, {}}}
-	counts := make([]atomic.Int64, len(rr.backends))
-	index := map[*backend]int{}
-	for i, b := range rr.backends {
-		index[b] = i
-	}
-
-	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 1000; i++ {
-				counts[index[rr.pick()]].Add(1)
-			}
-		}()
-	}
-	wg.Wait()
-
-	for i := range counts {
-		if n := counts[i].Load(); n != 2000 {
-			t.Errorf("backend %d picked %d times, want 2000", i, n)
-		}
-	}
-}
-
 func TestParseBackends(t *testing.T) {
 	tests := []struct {
 		in      string
@@ -264,32 +235,6 @@ func TestLogRequestsDefaultStatus(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "status=200") {
 		t.Errorf("log line %q missing status=200", buf.String())
-	}
-}
-
-func TestLeastConnPicksFewestInFlight(t *testing.T) {
-	bs := []*backend{{}, {}, {}}
-	bs[0].inflight.Store(3)
-	bs[1].inflight.Store(1)
-	bs[2].inflight.Store(2)
-	lc := &leastConn{backends: bs}
-
-	for i := 0; i < 5; i++ {
-		if got := lc.pick(); got != bs[1] {
-			t.Fatalf("pick %d chose backend with %d in flight, want the one with 1", i, got.inflight.Load())
-		}
-	}
-}
-
-func TestLeastConnSpreadsTies(t *testing.T) {
-	bs := []*backend{{}, {}, {}}
-	lc := &leastConn{backends: bs}
-	seen := map[*backend]bool{}
-	for i := 0; i < 3; i++ {
-		seen[lc.pick()] = true
-	}
-	if len(seen) != 3 {
-		t.Fatalf("idle backends picked %d distinct times out of 3, want all 3", len(seen))
 	}
 }
 
