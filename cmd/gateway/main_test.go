@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -81,5 +83,106 @@ func TestProxyBackendDown(t *testing.T) {
 
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+	}
+}
+
+func TestRoundRobinSpreadsRequests(t *testing.T) {
+	var urls []*url.URL
+	for i := 0; i < 3; i++ {
+		name := fmt.Sprintf("b%d", i)
+		b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, name)
+		}))
+		defer b.Close()
+		u, _ := url.Parse(b.URL)
+		urls = append(urls, u)
+	}
+
+	gw := httptest.NewServer(newMux(urls))
+	defer gw.Close()
+
+	var order []string
+	counts := map[string]int{}
+	for i := 0; i < 9; i++ {
+		resp, err := http.Get(gw.URL + "/embed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		order = append(order, string(body))
+		counts[string(body)]++
+	}
+
+	for i := 0; i < 3; i++ {
+		if n := counts[fmt.Sprintf("b%d", i)]; n != 3 {
+			t.Errorf("backend b%d got %d requests, want 3 (order %v)", i, n, order)
+		}
+	}
+	if got := strings.Join(order[:3], ","); got != "b0,b1,b2" {
+		t.Errorf("first round = %s, want b0,b1,b2", got)
+	}
+}
+
+func TestRoundRobinConcurrent(t *testing.T) {
+	rr := &roundRobin{backends: []*backend{{}, {}, {}, {}}}
+	counts := make([]atomic.Int64, len(rr.backends))
+	index := map[*backend]int{}
+	for i, b := range rr.backends {
+		index[b] = i
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				counts[index[rr.pick()]].Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i := range counts {
+		if n := counts[i].Load(); n != 2000 {
+			t.Errorf("backend %d picked %d times, want 2000", i, n)
+		}
+	}
+}
+
+func TestParseBackends(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    []string
+		wantErr bool
+	}{
+		{in: "http://a:1", want: []string{"http://a:1"}},
+		{in: "http://a:1,http://b:2", want: []string{"http://a:1", "http://b:2"}},
+		{in: " http://a:1 , http://b:2 ,", want: []string{"http://a:1", "http://b:2"}},
+		{in: "", wantErr: true},
+		{in: ",,", wantErr: true},
+		{in: "localhost:9000", wantErr: true},
+		{in: "http://a:1,not a url", wantErr: true},
+	}
+	for _, tt := range tests {
+		got, err := parseBackends(tt.in)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("parseBackends(%q) = %v, want error", tt.in, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseBackends(%q) error: %v", tt.in, err)
+			continue
+		}
+		var gotStr []string
+		for _, u := range got {
+			gotStr = append(gotStr, u.String())
+		}
+		if strings.Join(gotStr, " ") != strings.Join(tt.want, " ") {
+			t.Errorf("parseBackends(%q) = %v, want %v", tt.in, gotStr, tt.want)
+		}
 	}
 }
