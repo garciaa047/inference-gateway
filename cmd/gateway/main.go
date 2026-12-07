@@ -1,44 +1,91 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
 )
 
-func newMux(backend *url.URL) *http.ServeMux {
+type backend struct {
+	url   *url.URL
+	proxy *httputil.ReverseProxy
+}
+
+// roundRobin hands out backends in turn. It is safe for concurrent use.
+type roundRobin struct {
+	backends []*backend
+	next     atomic.Uint64
+}
+
+func (rr *roundRobin) pick() *backend {
+	n := rr.next.Add(1) - 1
+	return rr.backends[n%uint64(len(rr.backends))]
+}
+
+func newMux(urls []*url.URL) *http.ServeMux {
+	rr := &roundRobin{}
+	for _, u := range urls {
+		rr.backends = append(rr.backends, &backend{url: u, proxy: httputil.NewSingleHostReverseProxy(u)})
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok\n"))
 	})
-	mux.Handle("/", httputil.NewSingleHostReverseProxy(backend))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		rr.pick().proxy.ServeHTTP(w, r)
+	})
 	return mux
+}
+
+// parseBackends parses a comma-separated list of backend URLs.
+func parseBackends(s string) ([]*url.URL, error) {
+	var urls []*url.URL
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		u, err := url.Parse(part)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return nil, fmt.Errorf("invalid backend %q: want a URL like http://localhost:9000", part)
+		}
+		urls = append(urls, u)
+	}
+	if len(urls) == 0 {
+		return nil, errors.New("no backends given")
+	}
+	return urls, nil
 }
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
-	backendFlag := flag.String("backend", "", "backend URL to forward requests to (required)")
+	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
 	flag.Parse()
 
 	if *backendFlag == "" {
 		log.Fatal("-backend is required")
 	}
-	backend, err := url.Parse(*backendFlag)
-	if err != nil || backend.Scheme == "" || backend.Host == "" {
-		log.Fatalf("invalid -backend %q: want a URL like http://localhost:9000", *backendFlag)
+	backends, err := parseBackends(*backendFlag)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           newMux(backend),
+		Handler:           newMux(backends),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("gateway listening on %s, forwarding to %s", *addr, backend)
+	log.Printf("gateway listening on %s, forwarding to %d backend(s): %v", *addr, len(backends), backends)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}

@@ -14,7 +14,7 @@ func TestHealthz(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	newMux(&url.URL{Scheme: "http", Host: "127.0.0.1:1"}).ServeHTTP(rec, req)
+	newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -34,7 +34,7 @@ func TestProxyForwardsToBackend(t *testing.T) {
 	defer backend.Close()
 
 	u, _ := url.Parse(backend.URL)
-	gw := httptest.NewServer(newMux(u))
+	gw := httptest.NewServer(newMux([]*url.URL{u}))
 	defer gw.Close()
 
 	resp, err := http.Post(gw.URL+"/v1/embed", "application/json", strings.NewReader(`{"x":1}`))
@@ -64,7 +64,7 @@ func TestHealthzNotForwarded(t *testing.T) {
 
 	u, _ := url.Parse(backend.URL)
 	rec := httptest.NewRecorder()
-	newMux(u).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	newMux([]*url.URL{u}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	if rec.Code != http.StatusOK || hits != 0 {
 		t.Fatalf("status = %d, backend hits = %d; want 200 and 0", rec.Code, hits)
@@ -77,7 +77,7 @@ func TestProxyBackendDown(t *testing.T) {
 	backend.Close()
 
 	rec := httptest.NewRecorder()
-	newMux(u).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
+	newMux([]*url.URL{u}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/anything", nil))
 
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadGateway)
