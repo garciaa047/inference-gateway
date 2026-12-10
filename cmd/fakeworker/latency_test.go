@@ -46,6 +46,26 @@ func TestLognormalLatency(t *testing.T) {
 	}
 }
 
+func TestSlowRequests(t *testing.T) {
+	for _, rate := range []float64{0, 0.1, 1} {
+		l := latency{dist: "constant", base: 10 * time.Millisecond, slowRate: rate, slowFactor: 5}
+		const n = 20000
+		slow := 0
+		for i := 0; i < n; i++ {
+			switch d := l.sample(); d {
+			case 10 * time.Millisecond:
+			case 50 * time.Millisecond:
+				slow++
+			default:
+				t.Fatalf("sample = %v, want 10ms or 50ms", d)
+			}
+		}
+		if got := float64(slow) / n; math.Abs(got-rate) > 0.02 {
+			t.Errorf("slow fraction = %.3f, want about %.2f", got, rate)
+		}
+	}
+}
+
 func TestLatencyValidate(t *testing.T) {
 	tests := []struct {
 		l       latency
@@ -56,6 +76,10 @@ func TestLatencyValidate(t *testing.T) {
 		{latency{dist: "uniform"}, true},
 		{latency{dist: "constant", base: -1}, true},
 		{latency{dist: "lognormal", sigma: -1}, true},
+		{latency{dist: "constant", slowRate: 1, slowFactor: 10}, false},
+		{latency{dist: "constant", slowRate: 1.5}, true},
+		{latency{dist: "constant", slowRate: -0.1}, true},
+		{latency{dist: "constant", slowFactor: -1}, true},
 	}
 	for _, tt := range tests {
 		if err := tt.l.validate(); (err != nil) != tt.wantErr {

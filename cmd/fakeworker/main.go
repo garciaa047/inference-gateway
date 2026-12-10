@@ -75,9 +75,17 @@ func main() {
 	delay := flag.Duration("delay", 20*time.Millisecond, "delay before each response (the median for lognormal)")
 	dist := flag.String("delay-dist", "constant", "delay distribution: constant or lognormal")
 	sigma := flag.Float64("delay-sigma", 0.5, "spread of the lognormal delay")
+	slowRate := flag.Float64("slow-rate", 0, "fraction of requests that are slow, 0 to 1 (1 makes the whole worker slow)")
+	slowFactor := flag.Float64("slow-factor", 10, "how many times longer a slow request takes")
 	flag.Parse()
 
-	lat := latency{dist: *dist, base: *delay, sigma: *sigma}
+	lat := latency{
+		dist:       *dist,
+		base:       *delay,
+		sigma:      *sigma,
+		slowRate:   *slowRate,
+		slowFactor: *slowFactor,
+	}
 	if err := lat.validate(); err != nil {
 		log.Fatal(err)
 	}
@@ -89,7 +97,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s)", *addr, *dim, *dist, *delay)
+	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s, slow-rate=%g)", *addr, *dim, *dist, *delay, *slowRate)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
