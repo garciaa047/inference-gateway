@@ -31,6 +31,14 @@ Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default,
 `least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
 A backend that times out gets a 504, one that can't be reached a 502.
 
+To run the gateway with three fake workers (one of them slow) in Docker instead:
+
+```
+docker compose up --build
+```
+
+The gateway listens on port 8080. Set `GATEWAY_PORT` to use another host port.
+
 Run the tests with `go test ./...`.
 
 ## License
