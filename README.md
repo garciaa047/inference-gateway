@@ -15,6 +15,9 @@ go run ./cmd/fakeworker -addr :9000
 go run ./cmd/fakeworker -addr :9001
 ```
 
+Workers answer after 20ms by default. `-delay` changes that, `-delay-dist lognormal`
+makes it vary, and `-slow-rate` and `-slow-factor` make some or all requests slower.
+
 Start the gateway in front of them. `-backend` takes a comma-separated list of URLs.
 Every request except `/healthz` is forwarded to one of them:
 
