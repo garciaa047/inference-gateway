@@ -1,5 +1,5 @@
 // Command fakeworker is a stand-in for a model worker. It answers embedding
-// requests with deterministic dummy vectors after a fixed delay, so the gateway
+// requests with deterministic dummy vectors after a simulated delay, so the gateway
 // can be built and tested without a real model.
 package main
 
@@ -22,8 +22,8 @@ type embedResponse struct {
 }
 
 type worker struct {
-	dim   int
-	delay time.Duration
+	dim     int
+	latency latency
 }
 
 // embed returns a vector derived from a hash of the text, so the same input
@@ -50,7 +50,7 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	time.Sleep(wk.delay)
+	time.Sleep(wk.latency.sample())
 
 	resp := embedResponse{Embeddings: make([][]float32, len(req.Inputs))}
 	for i, text := range req.Inputs {
@@ -72,17 +72,24 @@ func (wk *worker) mux() *http.ServeMux {
 func main() {
 	addr := flag.String("addr", ":9000", "listen address")
 	dim := flag.Int("dim", 384, "embedding dimension")
-	delay := flag.Duration("delay", 20*time.Millisecond, "fixed delay before each response")
+	delay := flag.Duration("delay", 20*time.Millisecond, "delay before each response (the median for lognormal)")
+	dist := flag.String("delay-dist", "constant", "delay distribution: constant or lognormal")
+	sigma := flag.Float64("delay-sigma", 0.5, "spread of the lognormal delay")
 	flag.Parse()
 
-	wk := &worker{dim: *dim, delay: *delay}
+	lat := latency{dist: *dist, base: *delay, sigma: *sigma}
+	if err := lat.validate(); err != nil {
+		log.Fatal(err)
+	}
+
+	wk := &worker{dim: *dim, latency: lat}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("fake worker listening on %s (dim=%d, delay=%s)", *addr, *dim, *delay)
+	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s)", *addr, *dim, *dist, *delay)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
