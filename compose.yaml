@@ -1,0 +1,30 @@
+services:
+  gateway:
+    build:
+      context: .
+      target: gateway
+    command:
+      - -addr=:8080
+      - -backend=http://worker1:9000,http://worker2:9000,http://worker3:9000
+      - -policy=least-conn
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      - worker1
+      - worker2
+      - worker3
+
+  worker1:
+    build: &worker
+      context: .
+      target: fakeworker
+    command: -delay-dist=lognormal
+
+  worker2:
+    build: *worker
+    command: -delay-dist=lognormal
+
+  # A degraded worker, so the balancing policies behave differently.
+  worker3:
+    build: *worker
+    command: -delay-dist=lognormal -slow-rate=1 -slow-factor=5
