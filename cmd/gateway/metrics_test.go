@@ -67,3 +67,16 @@ func TestMetricsCountAbortedResponse(t *testing.T) {
 
 	wantMetric(t, scrape(t, m.handler()), `gateway_requests_total{backend="b",code="200"} 1`)
 }
+
+func TestMetricsInFlight(t *testing.T) {
+	m := newMetrics()
+	var during string
+	h := m.instrument("b", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		during = scrape(t, m.handler())
+	}))
+
+	wantMetric(t, scrape(t, m.handler()), `gateway_requests_in_flight{backend="b"} 0`)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/embed", nil))
+	wantMetric(t, during, `gateway_requests_in_flight{backend="b"} 1`)
+	wantMetric(t, scrape(t, m.handler()), `gateway_requests_in_flight{backend="b"} 0`)
+}

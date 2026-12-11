@@ -16,6 +16,7 @@ type metrics struct {
 	registry *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	inflight *prometheus.GaugeVec
 }
 
 func newMetrics() *metrics {
@@ -31,10 +32,15 @@ func newMetrics() *metrics {
 			// 1ms to 16s, so requests that hit the default timeout still land in a bucket.
 			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
 		}, []string{"backend"}),
+		inflight: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "gateway_requests_in_flight",
+			Help: "Requests a backend is serving right now.",
+		}, []string{"backend"}),
 	}
 	m.registry.MustRegister(
 		m.requests,
 		m.duration,
+		m.inflight,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -49,7 +55,9 @@ func (m *metrics) handler() http.Handler {
 // instrument records every request that next serves under the given backend label.
 func (m *metrics) instrument(backend string, next http.Handler) http.Handler {
 	duration := m.duration.WithLabelValues(backend)
+	inflight := m.inflight.WithLabelValues(backend)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inflight.Inc()
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
 		// Deferred because the proxy panics when a backend dies mid-response.
@@ -57,6 +65,7 @@ func (m *metrics) instrument(backend string, next http.Handler) http.Handler {
 			if rec.status == 0 {
 				rec.status = http.StatusOK
 			}
+			inflight.Dec()
 			duration.Observe(time.Since(start).Seconds())
 			m.requests.WithLabelValues(backend, strconv.Itoa(rec.status)).Inc()
 		}()
