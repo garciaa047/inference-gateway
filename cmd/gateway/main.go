@@ -74,11 +74,12 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 
 // newMux builds the gateway handler. A timeout of zero means no upstream timeout.
 func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, error) {
+	m := newMetrics()
 	var backends []*balancer.Backend
 	for _, u := range urls {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.ErrorHandler = proxyError(u)
-		backends = append(backends, &balancer.Backend{URL: u, Handler: p})
+		backends = append(backends, &balancer.Backend{URL: u, Handler: m.instrument(u.Redacted(), p)})
 	}
 	bal, err := balancer.New(policy, backends)
 	if err != nil {
@@ -90,6 +91,7 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeM
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok\n"))
 	})
+	mux.Handle("GET /metrics", m.handler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if timeout > 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), timeout)

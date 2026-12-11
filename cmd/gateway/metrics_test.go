@@ -1,0 +1,69 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+// scrape returns the body of GET /metrics.
+func scrape(t *testing.T, h http.Handler) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics: status = %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func wantMetric(t *testing.T, body, line string) {
+	t.Helper()
+	if !strings.Contains(body, line+"\n") {
+		t.Errorf("metrics are missing %q", line)
+	}
+}
+
+func TestMetricsCountRequestsPerBackend(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer up.Close()
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+
+	uu, _ := url.Parse(up.URL)
+	du, _ := url.Parse(down.URL)
+	mux := mustMux(t, []*url.URL{uu, du}, "round-robin", 0)
+
+	// Round-robin sends the first and third request to the live backend.
+	for _, path := range []string{"/embed", "/embed", "/bad", "/embed"} {
+		mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, nil))
+	}
+
+	body := scrape(t, mux)
+	wantMetric(t, body, `gateway_requests_total{backend="`+up.URL+`",code="200"} 1`)
+	wantMetric(t, body, `gateway_requests_total{backend="`+up.URL+`",code="400"} 1`)
+	wantMetric(t, body, `gateway_requests_total{backend="`+down.URL+`",code="502"} 2`)
+	wantMetric(t, body, `gateway_request_duration_seconds_count{backend="`+up.URL+`"} 2`)
+	wantMetric(t, body, `gateway_request_duration_seconds_count{backend="`+down.URL+`"} 2`)
+}
+
+func TestMetricsCountAbortedResponse(t *testing.T) {
+	m := newMetrics()
+	h := m.instrument("b", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		panic(http.ErrAbortHandler)
+	}))
+
+	func() {
+		defer func() { recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/embed", nil))
+	}()
+
+	wantMetric(t, scrape(t, m.handler()), `gateway_requests_total{backend="b",code="200"} 1`)
+}
