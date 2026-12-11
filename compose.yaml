@@ -28,3 +28,12 @@ services:
   worker3:
     build: *worker
     command: -delay-dist=lognormal -slow-rate=1 -slow-factor=5
+
+  prometheus:
+    image: prom/prometheus:v3.4.1
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - gateway
