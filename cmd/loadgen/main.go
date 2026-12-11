@@ -1,0 +1,131 @@
+// Command loadgen sends requests at a fixed rate and prints a summary.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// result is the outcome of one request. Latency runs from the time the request was
+// due, not when it was sent, so a late sender shows up in the numbers.
+type result struct {
+	status  int // 0 if no complete response arrived
+	latency time.Duration
+}
+
+// run sends rate requests per second for the given duration and waits for all of them
+// to finish. It never waits for a response before sending the next request, so a slow
+// server doesn't lower the offered load.
+func run(client *http.Client, url, body string, rate float64, duration time.Duration) []result {
+	n := int(rate * duration.Seconds())
+	results := make([]result, n)
+	start := time.Now()
+
+	var wg sync.WaitGroup
+	for i := range results {
+		due := start.Add(time.Duration(float64(i) / rate * float64(time.Second)))
+		time.Sleep(time.Until(due))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status := send(client, url, body)
+			results[i] = result{status: status, latency: time.Since(due)}
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+// send posts body and reads the whole response. It returns 0 on any error.
+func send(client *http.Client, url, body string) int {
+	resp, err := client.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+// printSummary writes totals per status code, and the latency of 200 responses.
+func printSummary(w io.Writer, results []result, elapsed time.Duration) {
+	counts := map[int]int{}
+	var sum, slowest time.Duration
+	for _, r := range results {
+		counts[r.status]++
+		if r.status == http.StatusOK {
+			sum += r.latency
+			slowest = max(slowest, r.latency)
+		}
+	}
+
+	ok := counts[http.StatusOK]
+	fmt.Fprintf(w, "sent:        %d in %.1fs\n", len(results), elapsed.Seconds())
+	fmt.Fprintf(w, "successful:  %d (%.1f/s)\n", ok, float64(ok)/elapsed.Seconds())
+	if ok > 0 {
+		fmt.Fprintf(w, "latency:     mean %.1fms, max %.1fms\n", ms(sum)/float64(ok), ms(slowest))
+	}
+
+	codes := make([]int, 0, len(counts))
+	for code := range counts {
+		codes = append(codes, code)
+	}
+	sort.Ints(codes)
+	for _, code := range codes {
+		name := fmt.Sprintf("status %d", code)
+		if code == 0 {
+			name = "no response"
+		}
+		fmt.Fprintf(w, "%-12s %d\n", name+":", counts[code])
+	}
+}
+
+func ms(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
+}
+
+// validate checks the flags that run can't work with.
+func validate(rate float64, duration time.Duration) error {
+	if !(rate > 0) {
+		return errors.New("-rate must be positive")
+	}
+	if rate*duration.Seconds() < 1 {
+		return errors.New("-duration is too short to send a single request at this rate")
+	}
+	return nil
+}
+
+func main() {
+	url := flag.String("url", "http://localhost:8080/embed", "URL to send requests to")
+	rate := flag.Float64("rate", 100, "requests per second")
+	duration := flag.Duration("duration", 10*time.Second, "how long to send requests")
+	timeout := flag.Duration("timeout", 30*time.Second, "timeout per request")
+	body := flag.String("body", `{"inputs": ["hello world"]}`, "JSON request body")
+	flag.Parse()
+
+	if err := validate(*rate, *duration); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
+	// The default transport keeps only two idle connections per host, which would make
+	// most requests open a new one.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 0
+	transport.MaxIdleConnsPerHost = 10000
+	client := &http.Client{Transport: transport, Timeout: *timeout}
+
+	start := time.Now()
+	results := run(client, *url, *body, *rate, *duration)
+	printSummary(os.Stdout, results, time.Since(start))
+}
