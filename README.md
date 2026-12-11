@@ -30,6 +30,7 @@ curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default, or
 `least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
 A backend that times out gets a 504, one that can't be reached a 502.
+Prometheus metrics are served on `/metrics`.
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
 
@@ -37,7 +38,9 @@ To run the gateway with three fake workers (one of them slow) in Docker instead:
 docker compose up --build
 ```
 
-The gateway listens on port 8080. Set `GATEWAY_PORT` to use another host port.
+This also starts Prometheus on http://localhost:9090 and a Grafana dashboard on
+http://localhost:3000/d/gateway. The gateway listens on port 8080. Set `GATEWAY_PORT`,
+`PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports.
 
 Run the tests with `go test ./...`.
 
