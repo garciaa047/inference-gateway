@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+func steady(rate float64, d time.Duration) curve {
+	return curve{start: rate, end: rate, duration: d}
+}
+
 func TestRunSendsAtFixedRate(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +26,7 @@ func TestRunSendsAtFixedRate(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	results := run(srv.Client(), srv.URL, "hi", fixedSchedule(100, 300*time.Millisecond))
+	results := run(srv.Client(), srv.URL, "hi", fixedSchedule(steady(100, 300*time.Millisecond)))
 	elapsed := time.Since(start)
 
 	if len(results) != 30 || hits.Load() != 30 {
@@ -61,7 +65,7 @@ func TestRunDoesNotWaitForResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for i, r := range run(srv.Client(), srv.URL, "", fixedSchedule(100, n*10*time.Millisecond)) {
+	for i, r := range run(srv.Client(), srv.URL, "", fixedSchedule(steady(100, n*10*time.Millisecond))) {
 		if r.status != http.StatusOK {
 			t.Errorf("request %d: status = %d, want 200", i, r.status)
 		}
@@ -72,7 +76,7 @@ func TestRunServerDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
 
-	for i, r := range run(http.DefaultClient, srv.URL, "", fixedSchedule(100, 30*time.Millisecond)) {
+	for i, r := range run(http.DefaultClient, srv.URL, "", fixedSchedule(steady(100, 30*time.Millisecond))) {
 		if r.status != 0 {
 			t.Errorf("request %d: status = %d, want 0", i, r.status)
 		}
@@ -81,7 +85,7 @@ func TestRunServerDown(t *testing.T) {
 
 func TestPoissonSchedule(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
-	due := poissonSchedule(1000, 10*time.Second, rng)
+	due := poissonSchedule(steady(1000, 10*time.Second), rng)
 
 	// The count is Poisson with mean 10000, so its standard deviation is 100.
 	if len(due) < 9500 || len(due) > 10500 {
@@ -102,6 +106,44 @@ func TestPoissonSchedule(t *testing.T) {
 	}
 	if frac := float64(short) / float64(len(due)-1); frac < 0.6 || frac > 0.66 {
 		t.Errorf("%.3f of gaps are under the mean, want about 0.632", frac)
+	}
+}
+
+func TestRampSchedule(t *testing.T) {
+	// 10/s rising to 30/s over 10s is 200 requests, 75 in the first half.
+	c := curve{start: 10, end: 30, duration: 10 * time.Second}
+	due := fixedSchedule(c)
+	if len(due) != 200 {
+		t.Fatalf("got %d requests, want 200", len(due))
+	}
+	if got := due[75]; got < 4999*time.Millisecond || got > 5001*time.Millisecond {
+		t.Errorf("request 75 due at %v, want 5s", got)
+	}
+	// Gaps start at 1/10s and shrink towards 1/30s.
+	if gap := due[1] - due[0]; gap < 99*time.Millisecond || gap > 100*time.Millisecond {
+		t.Errorf("first gap = %v, want just under 100ms", gap)
+	}
+	if gap := due[199] - due[198]; gap < 33*time.Millisecond || gap > 34*time.Millisecond {
+		t.Errorf("last gap = %v, want about 33ms", gap)
+	}
+
+	// Ramping down mirrors it: 125 requests in the first half.
+	down := fixedSchedule(curve{start: 30, end: 10, duration: 10 * time.Second})
+	if len(down) != 200 || down[125] < 4999*time.Millisecond || down[125] > 5001*time.Millisecond {
+		t.Errorf("ramp down: %d requests, request 125 at %v; want 200 and 5s", len(down), down[125])
+	}
+
+	rng := rand.New(rand.NewPCG(1, 2))
+	p := poissonSchedule(curve{start: 100, end: 1900, duration: 10 * time.Second}, rng)
+	firstHalf := 0
+	for _, d := range p {
+		if d < 5*time.Second {
+			firstHalf++
+		}
+	}
+	// Expected 10000 in total and 2750 in the first half.
+	if len(p) < 9600 || len(p) > 10400 || firstHalf < 2550 || firstHalf > 2950 {
+		t.Errorf("poisson ramp: %d requests, %d in the first half; want about 10000 and 2750", len(p), firstHalf)
 	}
 }
 
@@ -170,24 +212,26 @@ func TestPercentile(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	tests := []struct {
-		rate     float64
-		duration time.Duration
-		arrival  string
-		ok       bool
+		load    curve
+		arrival string
+		ok      bool
 	}{
-		{100, time.Second, "fixed", true},
-		{100, time.Second, "poisson", true},
-		{0.5, 2 * time.Second, "fixed", true},
-		{100, time.Second, "random", false},
-		{0, time.Second, "fixed", false},
-		{-1, time.Second, "fixed", false},
-		{100, 0, "fixed", false},
-		{0.5, time.Second, "fixed", false},
+		{steady(100, time.Second), "fixed", true},
+		{steady(100, time.Second), "poisson", true},
+		{steady(0.5, 2*time.Second), "fixed", true},
+		{curve{10, 100, time.Second}, "fixed", true},
+		{curve{100, 10, time.Second}, "poisson", true},
+		{steady(100, time.Second), "random", false},
+		{steady(0, time.Second), "fixed", false},
+		{steady(-1, time.Second), "fixed", false},
+		{curve{10, -5, time.Second}, "fixed", false},
+		{steady(100, 0), "fixed", false},
+		{steady(0.5, time.Second), "fixed", false},
 	}
 	for _, tt := range tests {
-		err := validate(tt.rate, tt.duration, tt.arrival)
+		err := validate(tt.load, tt.arrival)
 		if (err == nil) != tt.ok {
-			t.Errorf("validate(%v, %v, %q) = %v, want ok = %v", tt.rate, tt.duration, tt.arrival, err, tt.ok)
+			t.Errorf("validate(%+v, %q) = %v, want ok = %v", tt.load, tt.arrival, err, tt.ok)
 		}
 	}
 }

@@ -27,26 +27,47 @@ type result struct {
 	latency time.Duration
 }
 
-// fixedSchedule returns when each request is due, from the start of the run, for rate
-// requests per second spaced evenly.
-func fixedSchedule(rate float64, duration time.Duration) []time.Duration {
-	n := int(rate * duration.Seconds())
-	due := make([]time.Duration, n)
+// curve is the offered load over a run: the rate goes linearly from start to end
+// requests per second, so start == end is a constant rate.
+type curve struct {
+	start, end float64
+	duration   time.Duration
+}
+
+// total is the number of requests expected over the whole run.
+func (c curve) total() float64 {
+	return (c.start + c.end) / 2 * c.duration.Seconds()
+}
+
+// timeOf returns when the n-th request is expected, from the start of the run. It
+// solves n = start*t + k*t*t/2 for t, where k is the change in rate per second.
+func (c curve) timeOf(n float64) time.Duration {
+	if c.start == c.end {
+		return time.Duration(n / c.start * float64(time.Second))
+	}
+	k := (c.end - c.start) / c.duration.Seconds()
+	// This form of the quadratic formula stays accurate when k is small.
+	t := 2 * n / (c.start + math.Sqrt(c.start*c.start+2*k*n))
+	return time.Duration(t * float64(time.Second))
+}
+
+// fixedSchedule returns when each request is due, from the start of the run, with
+// requests spaced evenly at the curve's current rate.
+func fixedSchedule(c curve) []time.Duration {
+	due := make([]time.Duration, int(c.total()))
 	for i := range due {
-		due[i] = time.Duration(float64(i) / rate * float64(time.Second))
+		due[i] = c.timeOf(float64(i))
 	}
 	return due
 }
 
-// poissonSchedule returns arrival times of a Poisson process with the given rate: the
-// gaps are exponentially distributed, so requests sometimes bunch up the way
+// poissonSchedule returns arrival times of a Poisson process that follows the curve:
+// the gaps are exponentially distributed, so requests sometimes bunch up the way
 // independent clients do.
-func poissonSchedule(rate float64, duration time.Duration, rng *rand.Rand) []time.Duration {
+func poissonSchedule(c curve, rng *rand.Rand) []time.Duration {
 	var due []time.Duration
-	t := 0.0
-	for t < duration.Seconds() {
-		due = append(due, time.Duration(t*float64(time.Second)))
-		t += rng.ExpFloat64() / rate
+	for n := 0.0; n < c.total(); n += rng.ExpFloat64() {
+		due = append(due, c.timeOf(n))
 	}
 	return due
 }
@@ -166,14 +187,17 @@ func ms(d time.Duration) float64 {
 }
 
 // validate checks the flags that run can't work with.
-func validate(rate float64, duration time.Duration, arrival string) error {
+func validate(c curve, arrival string) error {
 	if arrival != "fixed" && arrival != "poisson" {
 		return fmt.Errorf("-arrival must be fixed or poisson, not %q", arrival)
 	}
-	if !(rate > 0) {
+	if !(c.start > 0) {
 		return errors.New("-rate must be positive")
 	}
-	if rate*duration.Seconds() < 1 {
+	if !(c.end > 0) {
+		return errors.New("-ramp-to must be positive")
+	}
+	if c.total() < 1 {
 		return errors.New("-duration is too short to send a single request at this rate")
 	}
 	return nil
@@ -183,13 +207,18 @@ func main() {
 	url := flag.String("url", "http://localhost:8080/embed", "URL to send requests to")
 	rate := flag.Float64("rate", 100, "requests per second")
 	arrival := flag.String("arrival", "fixed", "request spacing: fixed or poisson")
+	rampTo := flag.Float64("ramp-to", 0, "if set, raise (or lower) the rate linearly from -rate to this over the run")
 	duration := flag.Duration("duration", 10*time.Second, "how long to send requests")
 	timeout := flag.Duration("timeout", 30*time.Second, "timeout per request")
 	body := flag.String("body", `{"inputs": ["hello world"]}`, "JSON request body")
 	csvPath := flag.String("csv", "", "if set, write one row per request to this CSV file")
 	flag.Parse()
 
-	if err := validate(*rate, *duration, *arrival); err != nil {
+	load := curve{start: *rate, end: *rate, duration: *duration}
+	if *rampTo != 0 {
+		load.end = *rampTo
+	}
+	if err := validate(load, *arrival); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -201,9 +230,9 @@ func main() {
 	transport.MaxIdleConnsPerHost = 10000
 	client := &http.Client{Transport: transport, Timeout: *timeout}
 
-	schedule := fixedSchedule(*rate, *duration)
+	schedule := fixedSchedule(load)
 	if *arrival == "poisson" {
-		schedule = poissonSchedule(*rate, *duration, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+		schedule = poissonSchedule(load, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
 	}
 
 	start := time.Now()
