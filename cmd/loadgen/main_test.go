@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,7 +22,7 @@ func TestRunSendsAtFixedRate(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	results := run(srv.Client(), srv.URL, "hi", 100, 300*time.Millisecond)
+	results := run(srv.Client(), srv.URL, "hi", fixedSchedule(100, 300*time.Millisecond))
 	elapsed := time.Since(start)
 
 	if len(results) != 30 || hits.Load() != 30 {
@@ -60,7 +61,7 @@ func TestRunDoesNotWaitForResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for i, r := range run(srv.Client(), srv.URL, "", 100, n*10*time.Millisecond) {
+	for i, r := range run(srv.Client(), srv.URL, "", fixedSchedule(100, n*10*time.Millisecond)) {
 		if r.status != http.StatusOK {
 			t.Errorf("request %d: status = %d, want 200", i, r.status)
 		}
@@ -71,10 +72,36 @@ func TestRunServerDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
 
-	for i, r := range run(http.DefaultClient, srv.URL, "", 100, 30*time.Millisecond) {
+	for i, r := range run(http.DefaultClient, srv.URL, "", fixedSchedule(100, 30*time.Millisecond)) {
 		if r.status != 0 {
 			t.Errorf("request %d: status = %d, want 0", i, r.status)
 		}
+	}
+}
+
+func TestPoissonSchedule(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	due := poissonSchedule(1000, 10*time.Second, rng)
+
+	// The count is Poisson with mean 10000, so its standard deviation is 100.
+	if len(due) < 9500 || len(due) > 10500 {
+		t.Fatalf("got %d arrivals in 10s at 1000/s, want about 10000", len(due))
+	}
+	if due[0] != 0 || due[len(due)-1] >= 10*time.Second {
+		t.Errorf("arrivals span %v to %v, want within [0, 10s)", due[0], due[len(due)-1])
+	}
+	// Exponential gaps: about 1 - 1/e (63%) are shorter than the 1ms mean.
+	short := 0
+	for i := 1; i < len(due); i++ {
+		if due[i] < due[i-1] {
+			t.Fatalf("arrival %d is before the one before it", i)
+		}
+		if due[i]-due[i-1] < time.Millisecond {
+			short++
+		}
+	}
+	if frac := float64(short) / float64(len(due)-1); frac < 0.6 || frac > 0.66 {
+		t.Errorf("%.3f of gaps are under the mean, want about 0.632", frac)
 	}
 }
 
@@ -145,18 +172,22 @@ func TestValidate(t *testing.T) {
 	tests := []struct {
 		rate     float64
 		duration time.Duration
+		arrival  string
 		ok       bool
 	}{
-		{100, time.Second, true},
-		{0.5, 2 * time.Second, true},
-		{0, time.Second, false},
-		{-1, time.Second, false},
-		{100, 0, false},
-		{0.5, time.Second, false},
+		{100, time.Second, "fixed", true},
+		{100, time.Second, "poisson", true},
+		{0.5, 2 * time.Second, "fixed", true},
+		{100, time.Second, "random", false},
+		{0, time.Second, "fixed", false},
+		{-1, time.Second, "fixed", false},
+		{100, 0, "fixed", false},
+		{0.5, time.Second, "fixed", false},
 	}
 	for _, tt := range tests {
-		if err := validate(tt.rate, tt.duration); (err == nil) != tt.ok {
-			t.Errorf("validate(%v, %v) = %v, want ok = %v", tt.rate, tt.duration, err, tt.ok)
+		err := validate(tt.rate, tt.duration, tt.arrival)
+		if (err == nil) != tt.ok {
+			t.Errorf("validate(%v, %v, %q) = %v, want ok = %v", tt.rate, tt.duration, tt.arrival, err, tt.ok)
 		}
 	}
 }

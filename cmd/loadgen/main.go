@@ -1,4 +1,4 @@
-// Command loadgen sends requests at a fixed rate and prints a summary.
+// Command loadgen sends requests at a given rate and prints a summary.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"slices"
@@ -26,17 +27,39 @@ type result struct {
 	latency time.Duration
 }
 
-// run sends rate requests per second for the given duration and waits for all of them
-// to finish. It never waits for a response before sending the next request, so a slow
-// server doesn't lower the offered load.
-func run(client *http.Client, url, body string, rate float64, duration time.Duration) []result {
+// fixedSchedule returns when each request is due, from the start of the run, for rate
+// requests per second spaced evenly.
+func fixedSchedule(rate float64, duration time.Duration) []time.Duration {
 	n := int(rate * duration.Seconds())
-	results := make([]result, n)
+	due := make([]time.Duration, n)
+	for i := range due {
+		due[i] = time.Duration(float64(i) / rate * float64(time.Second))
+	}
+	return due
+}
+
+// poissonSchedule returns arrival times of a Poisson process with the given rate: the
+// gaps are exponentially distributed, so requests sometimes bunch up the way
+// independent clients do.
+func poissonSchedule(rate float64, duration time.Duration, rng *rand.Rand) []time.Duration {
+	var due []time.Duration
+	t := 0.0
+	for t < duration.Seconds() {
+		due = append(due, time.Duration(t*float64(time.Second)))
+		t += rng.ExpFloat64() / rate
+	}
+	return due
+}
+
+// run sends one request at each time in schedule and waits for all of them to finish.
+// It never waits for a response before sending the next request, so a slow server
+// doesn't lower the offered load.
+func run(client *http.Client, url, body string, schedule []time.Duration) []result {
+	results := make([]result, len(schedule))
 	start := time.Now()
 
 	var wg sync.WaitGroup
-	for i := range results {
-		offset := time.Duration(float64(i) / rate * float64(time.Second))
+	for i, offset := range schedule {
 		due := start.Add(offset)
 		time.Sleep(time.Until(due))
 		wg.Add(1)
@@ -143,7 +166,10 @@ func ms(d time.Duration) float64 {
 }
 
 // validate checks the flags that run can't work with.
-func validate(rate float64, duration time.Duration) error {
+func validate(rate float64, duration time.Duration, arrival string) error {
+	if arrival != "fixed" && arrival != "poisson" {
+		return fmt.Errorf("-arrival must be fixed or poisson, not %q", arrival)
+	}
 	if !(rate > 0) {
 		return errors.New("-rate must be positive")
 	}
@@ -156,13 +182,14 @@ func validate(rate float64, duration time.Duration) error {
 func main() {
 	url := flag.String("url", "http://localhost:8080/embed", "URL to send requests to")
 	rate := flag.Float64("rate", 100, "requests per second")
+	arrival := flag.String("arrival", "fixed", "request spacing: fixed or poisson")
 	duration := flag.Duration("duration", 10*time.Second, "how long to send requests")
 	timeout := flag.Duration("timeout", 30*time.Second, "timeout per request")
 	body := flag.String("body", `{"inputs": ["hello world"]}`, "JSON request body")
 	csvPath := flag.String("csv", "", "if set, write one row per request to this CSV file")
 	flag.Parse()
 
-	if err := validate(*rate, *duration); err != nil {
+	if err := validate(*rate, *duration, *arrival); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -174,8 +201,13 @@ func main() {
 	transport.MaxIdleConnsPerHost = 10000
 	client := &http.Client{Transport: transport, Timeout: *timeout}
 
+	schedule := fixedSchedule(*rate, *duration)
+	if *arrival == "poisson" {
+		schedule = poissonSchedule(*rate, *duration, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+	}
+
 	start := time.Now()
-	results := run(client, *url, *body, *rate, *duration)
+	results := run(client, *url, *body, schedule)
 	printSummary(os.Stdout, results, time.Since(start))
 	if *csvPath != "" {
 		if err := saveCSV(*csvPath, results); err != nil {
