@@ -42,10 +42,19 @@ This also starts Prometheus on http://localhost:9090 and a Grafana dashboard on
 http://localhost:3000/d/gateway. The gateway listens on port 8080. Set `GATEWAY_PORT`,
 `PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports.
 
-Send requests at a fixed rate and print a summary:
+Send requests at a fixed rate and print a summary with latency percentiles:
 
 ```
 go run ./cmd/loadgen -url http://localhost:8080/embed -rate 100 -duration 10s
+```
+
+`-arrival poisson` spaces requests randomly instead of evenly, `-ramp-to` changes the
+rate linearly from `-rate` to the given value over the run, and `-csv` writes one row per
+request. Plot one or more CSV files (needs Python with matplotlib):
+
+```
+go run ./cmd/loadgen -rate 100 -ramp-to 1000 -duration 60s -arrival poisson -csv run.csv
+python scripts/plot.py -o run.png run.csv
 ```
 
 Run the tests with `go test ./...`.
