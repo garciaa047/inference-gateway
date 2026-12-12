@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/csv"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +21,8 @@ import (
 // result is the outcome of one request. Latency runs from the time the request was
 // due, not when it was sent, so a late sender shows up in the numbers.
 type result struct {
-	status  int // 0 if no complete response arrived
+	due     time.Duration // when the request was due, from the start of the run
+	status  int           // 0 if no complete response arrived
 	latency time.Duration
 }
 
@@ -33,13 +36,14 @@ func run(client *http.Client, url, body string, rate float64, duration time.Dura
 
 	var wg sync.WaitGroup
 	for i := range results {
-		due := start.Add(time.Duration(float64(i) / rate * float64(time.Second)))
+		offset := time.Duration(float64(i) / rate * float64(time.Second))
+		due := start.Add(offset)
 		time.Sleep(time.Until(due))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			status := send(client, url, body)
-			results[i] = result{status: status, latency: time.Since(due)}
+			results[i] = result{due: offset, status: status, latency: time.Since(due)}
 		}()
 	}
 	wg.Wait()
@@ -97,6 +101,34 @@ func printSummary(w io.Writer, results []result, elapsed time.Duration) {
 	}
 }
 
+// writeCSV writes one row per request, in the order they were due.
+func writeCSV(w io.Writer, results []result) error {
+	cw := csv.NewWriter(w)
+	cw.Write([]string{"due_ms", "status", "latency_ms"})
+	for _, r := range results {
+		cw.Write([]string{
+			strconv.FormatFloat(ms(r.due), 'f', 3, 64),
+			strconv.Itoa(r.status),
+			strconv.FormatFloat(ms(r.latency), 'f', 3, 64),
+		})
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+// saveCSV writes the results to a new file at path.
+func saveCSV(path string, results []result) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := writeCSV(f, results); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 // percentile returns the nearest-rank p-th percentile of sorted, which must not be
 // empty. Every latency is kept, so the result is exact rather than a bucket estimate.
 func percentile(sorted []time.Duration, p float64) time.Duration {
@@ -127,6 +159,7 @@ func main() {
 	duration := flag.Duration("duration", 10*time.Second, "how long to send requests")
 	timeout := flag.Duration("timeout", 30*time.Second, "timeout per request")
 	body := flag.String("body", `{"inputs": ["hello world"]}`, "JSON request body")
+	csvPath := flag.String("csv", "", "if set, write one row per request to this CSV file")
 	flag.Parse()
 
 	if err := validate(*rate, *duration); err != nil {
@@ -144,4 +177,10 @@ func main() {
 	start := time.Now()
 	results := run(client, *url, *body, *rate, *duration)
 	printSummary(os.Stdout, results, time.Since(start))
+	if *csvPath != "" {
+		if err := saveCSV(*csvPath, results); err != nil {
+			fmt.Fprintln(os.Stderr, "writing csv:", err)
+			os.Exit(1)
+		}
+	}
 }

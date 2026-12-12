@@ -32,6 +32,11 @@ func TestRunSendsAtFixedRate(t *testing.T) {
 			t.Errorf("result %d = %+v, want status 200 and a latency", i, r)
 		}
 	}
+	for i := 1; i < len(results); i++ {
+		if gap := results[i].due - results[i-1].due; gap != 10*time.Millisecond {
+			t.Errorf("request %d due %v after the one before, want 10ms", i, gap)
+		}
+	}
 	// The last request is due 290ms after the first.
 	if elapsed < 290*time.Millisecond {
 		t.Errorf("run took %v, requests were sent too fast", elapsed)
@@ -92,6 +97,21 @@ status 502:  1
 `
 	if out.String() != want {
 		t.Errorf("summary:\n%swant:\n%s", out.String(), want)
+	}
+}
+
+func TestWriteCSV(t *testing.T) {
+	var out strings.Builder
+	err := writeCSV(&out, []result{
+		{due: 0, status: 200, latency: 12345 * time.Microsecond},
+		{due: 10 * time.Millisecond, status: 0, latency: time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "due_ms,status,latency_ms\n0.000,200,12.345\n10.000,0,1000.000\n"
+	if out.String() != want {
+		t.Errorf("csv:\n%swant:\n%s", out.String(), want)
 	}
 }
 
