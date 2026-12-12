@@ -85,12 +85,39 @@ func TestPrintSummary(t *testing.T) {
 	want := `sent:        4 in 2.0s
 successful:  2 (1.0/s)
 latency:     mean 20.0ms, max 30.0ms
+percentiles: p50 10.0ms, p90 30.0ms, p99 30.0ms, p99.9 30.0ms
 no response: 1
 status 200:  2
 status 502:  1
 `
 	if out.String() != want {
 		t.Errorf("summary:\n%swant:\n%s", out.String(), want)
+	}
+}
+
+func TestPercentile(t *testing.T) {
+	sorted := make([]time.Duration, 1000)
+	for i := range sorted {
+		sorted[i] = time.Duration(i+1) * time.Millisecond
+	}
+	tests := []struct {
+		p    float64
+		want time.Duration
+	}{
+		{0, 1 * time.Millisecond},
+		{50, 500 * time.Millisecond},
+		{90, 900 * time.Millisecond},
+		{99, 990 * time.Millisecond},
+		{99.9, 999 * time.Millisecond},
+		{100, 1000 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		if got := percentile(sorted, tt.p); got != tt.want {
+			t.Errorf("percentile(1..1000ms, %v) = %v, want %v", tt.p, got, tt.want)
+		}
+	}
+	if got := percentile([]time.Duration{7}, 99.9); got != 7 {
+		t.Errorf("percentile of one sample = %v, want 7ns", got)
 	}
 }
 

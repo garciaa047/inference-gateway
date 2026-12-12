@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,20 +62,25 @@ func send(client *http.Client, url, body string) int {
 // printSummary writes totals per status code, and the latency of 200 responses.
 func printSummary(w io.Writer, results []result, elapsed time.Duration) {
 	counts := map[int]int{}
-	var sum, slowest time.Duration
+	var sum time.Duration
+	var latencies []time.Duration
 	for _, r := range results {
 		counts[r.status]++
 		if r.status == http.StatusOK {
 			sum += r.latency
-			slowest = max(slowest, r.latency)
+			latencies = append(latencies, r.latency)
 		}
 	}
+	slices.Sort(latencies)
 
 	ok := counts[http.StatusOK]
 	fmt.Fprintf(w, "sent:        %d in %.1fs\n", len(results), elapsed.Seconds())
 	fmt.Fprintf(w, "successful:  %d (%.1f/s)\n", ok, float64(ok)/elapsed.Seconds())
 	if ok > 0 {
-		fmt.Fprintf(w, "latency:     mean %.1fms, max %.1fms\n", ms(sum)/float64(ok), ms(slowest))
+		fmt.Fprintf(w, "latency:     mean %.1fms, max %.1fms\n", ms(sum)/float64(ok), ms(latencies[ok-1]))
+		fmt.Fprintf(w, "percentiles: p50 %.1fms, p90 %.1fms, p99 %.1fms, p99.9 %.1fms\n",
+			ms(percentile(latencies, 50)), ms(percentile(latencies, 90)),
+			ms(percentile(latencies, 99)), ms(percentile(latencies, 99.9)))
 	}
 
 	codes := make([]int, 0, len(counts))
@@ -88,6 +95,15 @@ func printSummary(w io.Writer, results []result, elapsed time.Duration) {
 		}
 		fmt.Fprintf(w, "%-12s %d\n", name+":", counts[code])
 	}
+}
+
+// percentile returns the nearest-rank p-th percentile of sorted, which must not be
+// empty. Every latency is kept, so the result is exact rather than a bucket estimate.
+func percentile(sorted []time.Duration, p float64) time.Duration {
+	// The small offset keeps float error from rounding an exact rank up, as in
+	// 99.9 / 100 * 1000 = 999.0000000000001.
+	rank := int(math.Ceil(p/100*float64(len(sorted)) - 1e-9))
+	return sorted[max(rank, 1)-1]
 }
 
 func ms(d time.Duration) float64 {
