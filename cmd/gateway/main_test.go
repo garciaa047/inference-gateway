@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -131,6 +134,64 @@ func TestRoundRobinSpreadsRequests(t *testing.T) {
 	}
 	if got := strings.Join(order[:3], ","); got != "b0,b1,b2" {
 		t.Errorf("first round = %s, want b0,b1,b2", got)
+	}
+}
+
+func TestProxyReusesBackendConnections(t *testing.T) {
+	// Each wave holds n requests at the backend at once, so the gateway needs n
+	// connections. Later waves should reuse them instead of dialing again.
+	const n, waves = 20, 3
+	type wave struct {
+		arrived sync.WaitGroup
+		done    chan struct{}
+	}
+	var current atomic.Pointer[wave]
+	var dials atomic.Int64
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wv := current.Load()
+		wv.arrived.Done()
+		<-wv.done
+	}))
+	backend.Config.ConnState = func(c net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			dials.Add(1)
+		}
+	}
+	backend.Start()
+	defer backend.Close()
+
+	u, _ := url.Parse(backend.URL)
+	gw := httptest.NewServer(mustMux(t, []*url.URL{u}, "round-robin", 0))
+	defer gw.Close()
+
+	for i := 0; i < waves; i++ {
+		wv := &wave{done: make(chan struct{})}
+		wv.arrived.Add(n)
+		current.Store(wv)
+
+		var wg sync.WaitGroup
+		for j := 0; j < n; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, err := http.Get(gw.URL + "/embed")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}()
+		}
+		wv.arrived.Wait()
+		close(wv.done)
+		wg.Wait()
+		// Give the gateway a moment to put its connections back in the idle pool.
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if got := dials.Load(); got != n {
+		t.Errorf("gateway opened %d connections to the backend for %d waves of %d, want %d", got, waves, n, n)
 	}
 }
 

@@ -72,12 +72,23 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
+// maxIdlePerBackend is how many idle connections the gateway keeps open to each
+// backend. Go's default is 2, so under load almost every request dialed a new
+// connection, and at around 1000 requests/s the closed ones in TIME_WAIT used up the
+// local ports and requests failed with 502.
+const maxIdlePerBackend = 1024
+
 // newMux builds the gateway handler. A timeout of zero means no upstream timeout.
 func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 0 // no limit across backends
+	transport.MaxIdleConnsPerHost = maxIdlePerBackend
+
 	m := newMetrics()
 	var backends []*balancer.Backend
 	for _, u := range urls {
 		p := httputil.NewSingleHostReverseProxy(u)
+		p.Transport = transport
 		p.ErrorHandler = proxyError(u)
 		backends = append(backends, &balancer.Backend{URL: u, Handler: m.instrument(u.Redacted(), p)})
 	}
