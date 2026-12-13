@@ -23,3 +23,6 @@ Thumbs.db
 
 # Local env
 .env
+
+# Downloaded model and runtime (go run ./cmd/fetchmodel)
+/models/
