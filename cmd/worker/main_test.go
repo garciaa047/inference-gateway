@@ -1,0 +1,103 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/garciaa047/inference-gateway/internal/wordpiece"
+)
+
+func TestBadRequests(t *testing.T) {
+	tok, err := wordpiece.Read(strings.NewReader("[PAD]\n[UNK]\n[CLS]\n[SEP]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&worker{tok: tok}).mux())
+	defer srv.Close()
+
+	for _, body := range []string{"not json", `{"inputs": []}`, `{}`} {
+		resp, err := http.Post(srv.URL+"/embed", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", body, resp.StatusCode)
+		}
+	}
+
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("healthz: status %d", resp.StatusCode)
+	}
+}
+
+// TestEmbedMatchesReference needs the downloaded model and runtime library.
+// The expected values come from Python onnxruntime and sentence-transformers'
+// tokenizer for "hello world".
+func TestEmbedMatchesReference(t *testing.T) {
+	dir := filepath.Join("..", "..", "models")
+	for _, f := range []string{"model.onnx", "vocab.txt", libName()} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Skipf("%s not found; run go run ./cmd/fetchmodel", f)
+		}
+	}
+	tok, err := wordpiece.Load(filepath.Join(dir, "vocab.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadModel(filepath.Join(dir, libName()), filepath.Join(dir, "model.onnx"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	srv := httptest.NewServer((&worker{tok: tok, model: m}).mux())
+	defer srv.Close()
+
+	embed := func(inputs ...string) [][]float32 {
+		t.Helper()
+		body, _ := json.Marshal(embedRequest{Inputs: inputs})
+		resp, err := http.Post(srv.URL+"/embed", "application/json", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		var out embedResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Embeddings
+	}
+
+	single := embed("hello world")[0]
+	if len(single) != 384 {
+		t.Fatalf("dim %d, want 384", len(single))
+	}
+	want := []float64{-0.03447728604078293, 0.03102320060133934, 0.006734977010637522, 0.026108967140316963}
+	for k, w := range want {
+		if d := math.Abs(float64(single[k]) - w); d > 1e-5 {
+			t.Errorf("component %d: got %v, want %v", k, single[k], w)
+		}
+	}
+
+	// Padding to a longer input in the same request must not change the result.
+	batch := embed("hello world", "The quick brown fox jumps over the lazy dog.")
+	for k := range single {
+		if d := math.Abs(float64(batch[0][k] - single[k])); d > 1e-5 {
+			t.Fatalf("component %d differs in a padded batch: %v vs %v", k, batch[0][k], single[k])
+		}
+	}
+}

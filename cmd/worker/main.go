@@ -1,0 +1,118 @@
+// Command worker serves sentence embeddings from an ONNX model (all-MiniLM-L6-v2)
+// through ONNX Runtime. It has the same HTTP API as the fake worker. Requests
+// run one at a time; each request's inputs go through the model as one batch.
+//
+// Download the model and runtime library first with go run ./cmd/fetchmodel.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"log"
+	"net/http"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/garciaa047/inference-gateway/internal/wordpiece"
+)
+
+// maxTokens is the longest input the model sees, counting [CLS] and [SEP];
+// longer texts are cut. 256 is the limit all-MiniLM-L6-v2 was trained with.
+const maxTokens = 256
+
+type embedRequest struct {
+	Inputs []string `json:"inputs"`
+}
+
+type embedResponse struct {
+	Embeddings [][]float32 `json:"embeddings"`
+}
+
+type worker struct {
+	tok   *wordpiece.Tokenizer
+	mu    sync.Mutex // one model run at a time
+	model *model
+}
+
+func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
+	var req embedRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if len(req.Inputs) == 0 {
+		http.Error(w, "inputs must not be empty", http.StatusBadRequest)
+		return
+	}
+
+	batch := make([][]int64, len(req.Inputs))
+	for i, text := range req.Inputs {
+		batch[i] = wk.tok.Encode(text, maxTokens)
+	}
+	wk.mu.Lock()
+	vecs, err := wk.model.embed(batch)
+	wk.mu.Unlock()
+	if err != nil {
+		log.Printf("embed: %v", err)
+		http.Error(w, "model error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(embedResponse{Embeddings: vecs})
+}
+
+func (wk *worker) mux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("POST /embed", wk.handleEmbed)
+	return mux
+}
+
+// libName is the file name of the ONNX Runtime library on this OS.
+func libName() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "onnxruntime.dll"
+	case "darwin":
+		return "libonnxruntime.dylib"
+	default:
+		return "libonnxruntime.so"
+	}
+}
+
+func main() {
+	addr := flag.String("addr", ":9000", "listen address")
+	dir := flag.String("model-dir", "models", "folder with model.onnx and vocab.txt")
+	lib := flag.String("ort-lib", "", "path to the ONNX Runtime library (default: "+libName()+" in -model-dir)")
+	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
+	flag.Parse()
+	if *lib == "" {
+		*lib = filepath.Join(*dir, libName())
+	}
+
+	tok, err := wordpiece.Load(filepath.Join(*dir, "vocab.txt"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	m, err := loadModel(*lib, filepath.Join(*dir, "model.onnx"), *threads)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer m.close()
+
+	wk := &worker{tok: tok, model: m}
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           wk.mux(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Printf("worker listening on %s (model %s, threads=%d)", *addr, *dir, *threads)
+	if err := srv.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
+}
