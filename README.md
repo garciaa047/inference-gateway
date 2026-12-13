@@ -18,7 +18,16 @@ go run ./cmd/fakeworker -addr :9001
 Workers answer after 20ms by default. `-delay` changes that, `-delay-dist lognormal`
 makes it vary, and `-slow-rate` and `-slow-factor` make some or all requests slower.
 
-Start the gateway in front of them. `-backend` takes a comma-separated list of URLs.
+To serve real embeddings from all-MiniLM-L6-v2 instead, download the model and the ONNX
+Runtime library into `models/` once, then start the worker in its place. It needs cgo
+(a C compiler on the PATH):
+
+```
+go run ./cmd/fetchmodel
+go run ./cmd/worker -addr :9000
+```
+
+Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
 Every request except `/healthz` is forwarded to one of them:
 
 ```
