@@ -75,7 +75,10 @@ func TestEmbedMatchesReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.close()
-	srv := httptest.NewServer((&worker{tok: tok, model: m}).mux())
+	b := newBatcher(32, m.embed)
+	go b.loop()
+	defer close(b.jobs)
+	srv := httptest.NewServer((&worker{tok: tok, batcher: b}).mux())
 	defer srv.Close()
 
 	embed := func(inputs ...string) [][]float32 {

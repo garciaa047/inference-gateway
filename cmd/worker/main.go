@@ -1,6 +1,7 @@
 // Command worker serves sentence embeddings from an ONNX model (all-MiniLM-L6-v2)
-// through ONNX Runtime. It has the same HTTP API as the fake worker. Requests
-// run one at a time; each request's inputs go through the model as one batch.
+// through ONNX Runtime. It has the same HTTP API as the fake worker. One
+// goroutine runs the model; requests that arrive while it is busy are queued
+// and run together as one batch, up to -max-batch inputs.
 //
 // Download the model and runtime library first with go run ./cmd/fetchmodel.
 package main
@@ -14,7 +15,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/garciaa047/inference-gateway/internal/wordpiece"
@@ -41,9 +41,8 @@ type embedResponse struct {
 }
 
 type worker struct {
-	tok   *wordpiece.Tokenizer
-	mu    sync.Mutex // one model run at a time
-	model *model
+	tok     *wordpiece.Tokenizer
+	batcher *batcher
 }
 
 func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
@@ -67,9 +66,7 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	for i, text := range req.Inputs {
 		batch[i] = wk.tok.Encode(text, maxTokens)
 	}
-	wk.mu.Lock()
-	vecs, err := wk.model.embed(batch)
-	wk.mu.Unlock()
+	vecs, err := wk.batcher.embed(batch)
 	if err != nil {
 		log.Printf("embed: %v", err)
 		http.Error(w, "model error", http.StatusInternalServerError)
@@ -122,7 +119,11 @@ func main() {
 	dir := flag.String("model-dir", "models", "folder with model.onnx and vocab.txt")
 	lib := flag.String("ort-lib", "", "path to the ONNX Runtime library (default: "+libName()+" in -model-dir)")
 	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
+	maxBatch := flag.Int("max-batch", 32, "most inputs run through the model at once (1 turns batching off)")
 	flag.Parse()
+	if *maxBatch < 1 {
+		log.Fatal("-max-batch must be at least 1")
+	}
 	if *lib == "" {
 		*lib = filepath.Join(*dir, libName())
 	}
@@ -137,13 +138,15 @@ func main() {
 	}
 	defer m.close()
 
-	wk := &worker{tok: tok, model: m}
+	b := newBatcher(*maxBatch, m.embed)
+	go b.loop()
+	wk := &worker{tok: tok, batcher: b}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("worker listening on %s (model %s, threads=%d)", *addr, *dir, *threads)
+	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d)", *addr, *dir, *threads, *maxBatch)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
