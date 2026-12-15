@@ -78,8 +78,9 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 // local ports and requests failed with 502.
 const maxIdlePerBackend = 1024
 
-// newMux builds the gateway handler. A timeout of zero means no upstream timeout.
-func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, error) {
+// newMux builds the gateway handler and returns it with its backends. A timeout of
+// zero means no upstream timeout.
+func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, []*balancer.Backend, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
@@ -94,7 +95,7 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeM
 	}
 	bal, err := balancer.New(policy, backends)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	mux := http.NewServeMux()
@@ -109,9 +110,14 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeM
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		bal.Pick().ServeHTTP(w, r)
+		b := bal.Pick()
+		if b == nil {
+			http.Error(w, "no healthy backends", http.StatusServiceUnavailable)
+			return
+		}
+		b.ServeHTTP(w, r)
 	})
-	return mux, nil
+	return mux, backends, nil
 }
 
 // parseBackends parses a comma-separated list of backend URLs.
@@ -139,6 +145,8 @@ func main() {
 	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
+	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
+	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -152,9 +160,15 @@ func main() {
 		fatal(err.Error())
 	}
 
-	mux, err := newMux(backends, *policy, *timeout)
+	mux, pool, err := newMux(backends, *policy, *timeout)
 	if err != nil {
 		fatal(err.Error())
+	}
+	if *healthInterval > 0 {
+		client := &http.Client{Timeout: *healthTimeout}
+		for _, b := range pool {
+			go checkHealth(context.Background(), client, b, *healthInterval)
+		}
 	}
 
 	srv := &http.Server{
@@ -163,7 +177,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "policy", *policy, "timeout", *timeout)
+	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "policy", *policy, "timeout", *timeout, "health_interval", *healthInterval)
 	if err := srv.ListenAndServe(); err != nil {
 		fatal(err.Error())
 	}
