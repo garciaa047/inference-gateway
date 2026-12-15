@@ -51,6 +51,14 @@ This also starts Prometheus on http://localhost:9090 and a Grafana dashboard on
 http://localhost:3000/d/gateway. The gateway listens on port 8080. Set `GATEWAY_PORT`,
 `PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports.
 
+To run two real embedding workers behind a second gateway on port 8081 (set
+`MODEL_GATEWAY_PORT` to change it), add the `model` profile. Building the worker image
+downloads the model:
+
+```
+docker compose --profile model up --build
+```
+
 Send requests at a fixed rate and print a summary with latency percentiles:
 
 ```
