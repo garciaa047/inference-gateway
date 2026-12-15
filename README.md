@@ -28,7 +28,8 @@ go run ./cmd/worker -addr :9000
 ```
 
 The worker runs requests that queue up while the model is busy as one batch of up to
-`-max-batch` inputs (default 32; 1 turns batching off). `-threads` sets the ONNX Runtime
+`-max-batch` inputs (default 32; 1 turns batching off). `-max-wait` (default 0) lets a
+batch that is not full wait that long for more requests. `-threads` sets the ONNX Runtime
 threads per run.
 
 Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
