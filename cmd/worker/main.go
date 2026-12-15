@@ -7,7 +7,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -21,6 +23,14 @@ import (
 // maxTokens is the longest input the model sees, counting [CLS] and [SEP];
 // longer texts are cut. 256 is the limit all-MiniLM-L6-v2 was trained with.
 const maxTokens = 256
+
+// Request limits. Texts longer than maxTokens are cut anyway, so maxTextBytes
+// only stops clients from sending far more than the model will read.
+const (
+	maxInputs    = 64
+	maxTextBytes = 8 << 10
+	maxBodyBytes = 1 << 20
+)
 
 type embedRequest struct {
 	Inputs []string `json:"inputs"`
@@ -38,12 +48,18 @@ type worker struct {
 
 func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	var req embedRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, fmt.Sprintf("body larger than %d bytes", maxBodyBytes), http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
-	if len(req.Inputs) == 0 {
-		http.Error(w, "inputs must not be empty", http.StatusBadRequest)
+	if msg := validate(req.Inputs); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
 
@@ -62,6 +78,22 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(embedResponse{Embeddings: vecs})
+}
+
+// validate returns why inputs can't be served, or "" if they can.
+func validate(inputs []string) string {
+	if len(inputs) == 0 {
+		return "inputs must not be empty"
+	}
+	if len(inputs) > maxInputs {
+		return fmt.Sprintf("at most %d inputs per request, got %d", maxInputs, len(inputs))
+	}
+	for i, text := range inputs {
+		if len(text) > maxTextBytes {
+			return fmt.Sprintf("input %d is %d bytes, limit is %d", i, len(text), maxTextBytes)
+		}
+	}
+	return ""
 }
 
 func (wk *worker) mux() *http.ServeMux {

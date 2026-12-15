@@ -21,14 +21,28 @@ func TestBadRequests(t *testing.T) {
 	srv := httptest.NewServer((&worker{tok: tok}).mux())
 	defer srv.Close()
 
-	for _, body := range []string{"not json", `{"inputs": []}`, `{}`} {
-		resp, err := http.Post(srv.URL+"/embed", "application/json", strings.NewReader(body))
+	tooMany, _ := json.Marshal(embedRequest{Inputs: make([]string, maxInputs+1)})
+	tooLong, _ := json.Marshal(embedRequest{Inputs: []string{"a", strings.Repeat("a", maxTextBytes+1)}})
+	tooBig, _ := json.Marshal(embedRequest{Inputs: []string{strings.Repeat("a", maxBodyBytes)}})
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"not json", "not json", http.StatusBadRequest},
+		{"empty inputs", `{"inputs": []}`, http.StatusBadRequest},
+		{"no inputs", `{}`, http.StatusBadRequest},
+		{"too many inputs", string(tooMany), http.StatusBadRequest},
+		{"input too long", string(tooLong), http.StatusBadRequest},
+		{"body too large", string(tooBig), http.StatusRequestEntityTooLarge},
+	}
+	for _, c := range cases {
+		resp, err := http.Post(srv.URL+"/embed", "application/json", strings.NewReader(c.body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: status %d, want 400", body, resp.StatusCode)
+		if resp.StatusCode != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, resp.StatusCode, c.want)
 		}
 	}
 
