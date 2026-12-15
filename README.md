@@ -44,6 +44,9 @@ curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default, or
 `least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
 A backend that times out gets a 504, one that can't be reached a 502.
+The gateway probes each backend's `/healthz` every `-health-interval` (default `2s`, 0
+turns it off, `-health-timeout` default `1s`) and skips backends that fail; with none
+left it answers 503.
 Prometheus metrics are served on `/metrics`.
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
