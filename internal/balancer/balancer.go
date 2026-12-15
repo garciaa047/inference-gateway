@@ -9,12 +9,14 @@ import (
 )
 
 // Backend is one upstream server. Requests served through it are counted while
-// they are in flight, which the least-connections policy uses.
+// they are in flight, which the least-connections policy uses. A backend starts
+// healthy; balancers skip it while it is marked down.
 type Backend struct {
 	URL     *url.URL
 	Handler http.Handler
 
 	inflight atomic.Int64
+	down     atomic.Bool
 }
 
 // ServeHTTP forwards the request to the backend's handler and tracks it as in
@@ -30,8 +32,18 @@ func (b *Backend) InFlight() int64 {
 	return b.inflight.Load()
 }
 
-// Balancer picks the backend for the next request. Implementations are safe for
-// concurrent use.
+// Healthy reports whether the backend may receive requests.
+func (b *Backend) Healthy() bool {
+	return !b.down.Load()
+}
+
+// SetHealthy marks the backend up or down and reports whether that changed it.
+func (b *Backend) SetHealthy(ok bool) bool {
+	return b.down.Swap(!ok) != !ok
+}
+
+// Balancer picks the backend for the next request, or returns nil when every
+// backend is down. Implementations are safe for concurrent use.
 type Balancer interface {
 	Pick() *Backend
 }
@@ -57,8 +69,14 @@ type RoundRobin struct {
 }
 
 func (rr *RoundRobin) Pick() *Backend {
-	n := rr.next.Add(1) - 1
-	return rr.backends[n%uint64(len(rr.backends))]
+	n := uint64(len(rr.backends))
+	start := rr.next.Add(1) - 1
+	for i := uint64(0); i < n; i++ {
+		if b := rr.backends[(start+i)%n]; b.Healthy() {
+			return b
+		}
+	}
+	return nil
 }
 
 // LeastConn picks the backend with the fewest requests in flight. The scan starts
@@ -72,10 +90,10 @@ type LeastConn struct {
 func (lc *LeastConn) Pick() *Backend {
 	n := uint64(len(lc.backends))
 	start := lc.next.Add(1) - 1
-	best := lc.backends[start%n]
-	for i := uint64(1); i < n; i++ {
+	var best *Backend
+	for i := uint64(0); i < n; i++ {
 		b := lc.backends[(start+i)%n]
-		if b.InFlight() < best.InFlight() {
+		if b.Healthy() && (best == nil || b.InFlight() < best.InFlight()) {
 			best = b
 		}
 	}

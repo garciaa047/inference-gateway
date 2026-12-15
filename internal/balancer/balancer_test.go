@@ -91,3 +91,56 @@ func TestLeastConnSpreadsTies(t *testing.T) {
 		t.Fatalf("idle backends: %d distinct picks out of 3, want 3", len(seen))
 	}
 }
+
+func TestSetHealthyReportsChange(t *testing.T) {
+	b := &Backend{}
+	if !b.Healthy() {
+		t.Fatal("new backend should be healthy")
+	}
+	if b.SetHealthy(true) {
+		t.Error("marking a healthy backend up reported a change")
+	}
+	if !b.SetHealthy(false) || b.Healthy() {
+		t.Error("marking down did not take")
+	}
+	if b.SetHealthy(false) {
+		t.Error("marking a down backend down reported a change")
+	}
+	if !b.SetHealthy(true) || !b.Healthy() {
+		t.Error("marking up did not take")
+	}
+}
+
+func TestPoliciesSkipDownBackends(t *testing.T) {
+	for _, policy := range []string{"round-robin", "least-conn"} {
+		bs := newBackends(3)
+		bs[1].SetHealthy(false)
+		bal, _ := New(policy, bs)
+		for i := 0; i < 6; i++ {
+			if got := bal.Pick(); got == bs[1] {
+				t.Fatalf("%s picked a down backend", policy)
+			}
+		}
+		bs[0].SetHealthy(false)
+		bs[2].SetHealthy(false)
+		if got := bal.Pick(); got != nil {
+			t.Errorf("%s with every backend down: got a backend, want nil", policy)
+		}
+		bs[1].SetHealthy(true)
+		if got := bal.Pick(); got != bs[1] {
+			t.Errorf("%s did not pick the backend that came back", policy)
+		}
+	}
+}
+
+func TestLeastConnIgnoresIdleDownBackend(t *testing.T) {
+	bs := newBackends(2)
+	bs[0].SetHealthy(false) // idle, but down
+	bs[1].inflight.Store(5)
+	lc := &LeastConn{backends: bs}
+	for i := 0; i < 4; i++ {
+		if got := lc.Pick(); got != bs[1] {
+			t.Fatal("picked the down backend")
+		}
+	}
+}
