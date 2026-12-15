@@ -1,0 +1,162 @@
+package main
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeModel returns, for each sequence, a vector holding its first token, and
+// records the size of every batch. While gate is set, each run waits on it.
+type fakeModel struct {
+	mu      sync.Mutex
+	batches []int
+	gate    chan struct{}
+}
+
+func (f *fakeModel) run(seqs [][]int64) ([][]float32, error) {
+	if f.gate != nil {
+		<-f.gate
+	}
+	f.mu.Lock()
+	f.batches = append(f.batches, len(seqs))
+	f.mu.Unlock()
+	out := make([][]float32, len(seqs))
+	for i, s := range seqs {
+		out[i] = []float32{float32(s[0])}
+	}
+	return out, nil
+}
+
+func (f *fakeModel) sizes() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.batches...)
+}
+
+// waitQueued waits until n jobs sit in the queue.
+func waitQueued(t *testing.T, b *batcher, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); len(b.jobs) < n; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d jobs queued, want %d", len(b.jobs), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestBatcherSingleRequest(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(8, f.run)
+	go b.loop()
+	defer close(b.jobs)
+
+	vecs, err := b.embed([][]int64{{7}, {8}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vecs) != 2 || vecs[0][0] != 7 || vecs[1][0] != 8 {
+		t.Fatalf("got %v", vecs)
+	}
+}
+
+func TestBatcherCombinesQueuedRequests(t *testing.T) {
+	f := &fakeModel{gate: make(chan struct{})}
+	b := newBatcher(4, f.run)
+
+	// Queue six one-input requests and a three-input one before the loop
+	// starts, so the batches are fixed: 4, then 2 (the next one doesn't fit),
+	// then 3.
+	type res struct {
+		id   int64
+		vecs [][]float32
+		err  error
+	}
+	results := make(chan res, 7)
+	send := func(id int64, n int) {
+		in := make([][]int64, n)
+		for i := range in {
+			in[i] = []int64{id*10 + int64(i)}
+		}
+		vecs, err := b.embed(in)
+		results <- res{id, vecs, err}
+	}
+	for id := int64(1); id <= 6; id++ {
+		go send(id, 1)
+		waitQueued(t, b, int(id))
+	}
+	go send(7, 3)
+	waitQueued(t, b, 7)
+
+	go b.loop()
+	defer close(b.jobs)
+	for range 3 {
+		f.gate <- struct{}{}
+	}
+
+	for range 7 {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		n := 1
+		if r.id == 7 {
+			n = 3
+		}
+		if len(r.vecs) != n {
+			t.Fatalf("request %d: %d vectors, want %d", r.id, len(r.vecs), n)
+		}
+		for i, v := range r.vecs {
+			if want := float32(r.id*10 + int64(i)); v[0] != want {
+				t.Errorf("request %d vector %d: got %v, want %v", r.id, i, v[0], want)
+			}
+		}
+	}
+	got := f.sizes()
+	want := []int{4, 2, 3}
+	if len(got) != len(want) {
+		t.Fatalf("batch sizes %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("batch sizes %v, want %v", got, want)
+		}
+	}
+}
+
+func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(2, f.run)
+	go b.loop()
+	defer close(b.jobs)
+
+	vecs, err := b.embed([][]int64{{1}, {2}, {3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vecs) != 3 {
+		t.Fatalf("%d vectors, want 3", len(vecs))
+	}
+	if got := f.sizes(); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("batch sizes %v, want [3]", got)
+	}
+}
+
+func TestBatcherErrorReachesEveryRequest(t *testing.T) {
+	boom := errors.New("boom")
+	b := newBatcher(8, func([][]int64) ([][]float32, error) { return nil, boom })
+	go b.loop()
+	defer close(b.jobs)
+
+	if _, err := b.embed([][]int64{{1}}); !errors.Is(err, boom) {
+		t.Fatalf("err %v, want boom", err)
+	}
+
+	short := newBatcher(8, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
+	go short.loop()
+	defer close(short.jobs)
+	if _, err := short.embed([][]int64{{1}, {2}}); err == nil {
+		t.Fatal("want an error when the model returns too few vectors")
+	}
+}
