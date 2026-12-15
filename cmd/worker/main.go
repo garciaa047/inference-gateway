@@ -1,7 +1,8 @@
 // Command worker serves sentence embeddings from an ONNX model (all-MiniLM-L6-v2)
 // through ONNX Runtime. It has the same HTTP API as the fake worker. One
 // goroutine runs the model; requests that arrive while it is busy are queued
-// and run together as one batch, up to -max-batch inputs.
+// and run together as one batch, up to -max-batch inputs. With -max-wait, a
+// batch that is not full waits that long for more requests before it runs.
 //
 // Download the model and runtime library first with go run ./cmd/fetchmodel.
 package main
@@ -120,9 +121,13 @@ func main() {
 	lib := flag.String("ort-lib", "", "path to the ONNX Runtime library (default: "+libName()+" in -model-dir)")
 	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
 	maxBatch := flag.Int("max-batch", 32, "most inputs run through the model at once (1 turns batching off)")
+	maxWait := flag.Duration("max-wait", 0, "how long a batch that is not full waits for more requests (0 runs at once)")
 	flag.Parse()
 	if *maxBatch < 1 {
 		log.Fatal("-max-batch must be at least 1")
+	}
+	if *maxWait < 0 {
+		log.Fatal("-max-wait must not be negative")
 	}
 	if *lib == "" {
 		*lib = filepath.Join(*dir, libName())
@@ -138,7 +143,7 @@ func main() {
 	}
 	defer m.close()
 
-	b := newBatcher(*maxBatch, m.embed)
+	b := newBatcher(*maxBatch, *maxWait, m.embed)
 	go b.loop()
 	wk := &worker{tok: tok, batcher: b}
 	srv := &http.Server{
@@ -146,7 +151,7 @@ func main() {
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d)", *addr, *dir, *threads, *maxBatch)
+	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s)", *addr, *dir, *threads, *maxBatch, *maxWait)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}

@@ -48,7 +48,7 @@ func waitQueued(t *testing.T, b *batcher, n int) {
 
 func TestBatcherSingleRequest(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(8, f.run)
+	b := newBatcher(8, 0, f.run)
 	go b.loop()
 	defer close(b.jobs)
 
@@ -63,7 +63,7 @@ func TestBatcherSingleRequest(t *testing.T) {
 
 func TestBatcherCombinesQueuedRequests(t *testing.T) {
 	f := &fakeModel{gate: make(chan struct{})}
-	b := newBatcher(4, f.run)
+	b := newBatcher(4, 0, f.run)
 
 	// Queue six one-input requests and a three-input one before the loop
 	// starts, so the batches are fixed: 4, then 2 (the next one doesn't fit),
@@ -127,7 +127,7 @@ func TestBatcherCombinesQueuedRequests(t *testing.T) {
 
 func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(2, f.run)
+	b := newBatcher(2, 0, f.run)
 	go b.loop()
 	defer close(b.jobs)
 
@@ -145,7 +145,7 @@ func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
 
 func TestBatcherErrorReachesEveryRequest(t *testing.T) {
 	boom := errors.New("boom")
-	b := newBatcher(8, func([][]int64) ([][]float32, error) { return nil, boom })
+	b := newBatcher(8, 0, func([][]int64) ([][]float32, error) { return nil, boom })
 	go b.loop()
 	defer close(b.jobs)
 
@@ -153,10 +153,112 @@ func TestBatcherErrorReachesEveryRequest(t *testing.T) {
 		t.Fatalf("err %v, want boom", err)
 	}
 
-	short := newBatcher(8, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
+	short := newBatcher(8, 0, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
 	go short.loop()
 	defer close(short.jobs)
 	if _, err := short.embed([][]int64{{1}, {2}}); err == nil {
 		t.Fatal("want an error when the model returns too few vectors")
+	}
+}
+
+// fakeClock stands in for the batcher's timer. started receives each wait
+// the batcher begins; the test fires a timer by sending on fire.
+type fakeClock struct {
+	started chan time.Duration
+	fire    chan time.Time
+	stops   chan struct{}
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{
+		started: make(chan time.Duration, 8),
+		fire:    make(chan time.Time),
+		stops:   make(chan struct{}, 8),
+	}
+}
+
+func (c *fakeClock) after(d time.Duration) (<-chan time.Time, func()) {
+	c.started <- d
+	return c.fire, func() { c.stops <- struct{}{} }
+}
+
+func TestBatcherWaitsForMoreRequests(t *testing.T) {
+	f := &fakeModel{}
+	clock := newFakeClock()
+	b := newBatcher(8, 5*time.Millisecond, f.run)
+	b.after = clock.after
+	// Unbuffered, so a send returns only once the batcher has taken the job.
+	b.jobs = make(chan *job)
+	go b.loop()
+	defer close(b.jobs)
+
+	first := &job{inputs: [][]int64{{1}}, done: make(chan result, 1)}
+	b.jobs <- first
+	if d := <-clock.started; d != 5*time.Millisecond {
+		t.Fatalf("waited %v, want 5ms", d)
+	}
+	// The batcher is now waiting with one job; a second one joins it.
+	second := &job{inputs: [][]int64{{2}, {3}}, done: make(chan result, 1)}
+	b.jobs <- second
+	if got := f.sizes(); len(got) != 0 {
+		t.Fatalf("batch ran before the wait ended: %v", got)
+	}
+	clock.fire <- time.Time{}
+
+	for _, j := range []*job{first, second} {
+		r := <-j.done
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if len(r.vecs) != len(j.inputs) {
+			t.Fatalf("%d vectors, want %d", len(r.vecs), len(j.inputs))
+		}
+	}
+	if got := f.sizes(); len(got) != 1 || got[0] != 3 {
+		t.Fatalf("batch sizes %v, want [3]", got)
+	}
+	select {
+	case <-clock.stops:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timer was not stopped")
+	}
+}
+
+func TestBatcherFullBatchDoesNotWait(t *testing.T) {
+	f := &fakeModel{}
+	clock := newFakeClock()
+	b := newBatcher(2, time.Hour, f.run)
+	b.after = clock.after
+	go b.loop()
+	defer close(b.jobs)
+
+	results := make(chan error, 2)
+	go func() { _, err := b.embed([][]int64{{1}}); results <- err }()
+	<-clock.started
+	go func() { _, err := b.embed([][]int64{{2}}); results <- err }()
+
+	// The second request fills the batch, so it runs without the timer firing.
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.sizes(); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("batch sizes %v, want [2]", got)
+	}
+}
+
+func TestBatcherNoWaitWhenMaxWaitIsZero(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(8, 0, f.run)
+	b.after = func(time.Duration) (<-chan time.Time, func()) {
+		t.Error("timer started with max wait 0")
+		return nil, func() {}
+	}
+	go b.loop()
+	defer close(b.jobs)
+
+	if _, err := b.embed([][]int64{{1}}); err != nil {
+		t.Fatal(err)
 	}
 }

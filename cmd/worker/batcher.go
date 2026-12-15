@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // job is one request's token sequences waiting for the model.
 type job struct {
@@ -18,14 +21,32 @@ type result struct {
 // are already queued while the batch stays within maxBatch sequences, and
 // runs them as one batch. A job is never split, so a request larger than
 // maxBatch runs on its own.
+//
+// With maxWait above zero, a batch that is not full waits up to maxWait,
+// counted from when its first job was taken, for more jobs to arrive.
 type batcher struct {
 	jobs     chan *job
 	maxBatch int
+	maxWait  time.Duration
 	run      func([][]int64) ([][]float32, error)
+
+	// after starts a timer; tests replace it to avoid the real clock.
+	after func(time.Duration) (<-chan time.Time, func())
 }
 
-func newBatcher(maxBatch int, run func([][]int64) ([][]float32, error)) *batcher {
-	return &batcher{jobs: make(chan *job, 1024), maxBatch: maxBatch, run: run}
+func newBatcher(maxBatch int, maxWait time.Duration, run func([][]int64) ([][]float32, error)) *batcher {
+	return &batcher{
+		jobs:     make(chan *job, 1024),
+		maxBatch: maxBatch,
+		maxWait:  maxWait,
+		run:      run,
+		after:    startTimer,
+	}
+}
+
+func startTimer(d time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTimer(d)
+	return t.C, func() { t.Stop() }
 }
 
 // embed queues inputs and waits for their vectors.
@@ -50,23 +71,38 @@ func (b *batcher) loop() {
 		batch := []*job{next}
 		size := len(next.inputs)
 		next = nil
+		var timeout <-chan time.Time
+		stop := func() {}
 	fill:
 		for size < b.maxBatch {
+			var j *job
+			var ok bool
 			select {
-			case j, ok := <-b.jobs:
-				if !ok {
-					break fill
-				}
-				if size+len(j.inputs) > b.maxBatch {
-					next = j
-					break fill
-				}
-				batch = append(batch, j)
-				size += len(j.inputs)
+			case j, ok = <-b.jobs:
 			default:
+				if b.maxWait <= 0 {
+					break fill
+				}
+				if timeout == nil {
+					timeout, stop = b.after(b.maxWait)
+				}
+				select {
+				case j, ok = <-b.jobs:
+				case <-timeout:
+					break fill
+				}
+			}
+			if !ok {
 				break fill
 			}
+			if size+len(j.inputs) > b.maxBatch {
+				next = j
+				break fill
+			}
+			batch = append(batch, j)
+			size += len(j.inputs)
 		}
+		stop()
 		b.runBatch(batch, size)
 	}
 }
