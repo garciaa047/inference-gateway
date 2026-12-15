@@ -30,7 +30,7 @@ go run ./cmd/worker -addr :9000
 The worker runs requests that queue up while the model is busy as one batch of up to
 `-max-batch` inputs (default 32; 1 turns batching off). `-max-wait` (default 0) lets a
 batch that is not full wait that long for more requests. `-threads` sets the ONNX Runtime
-threads per run.
+threads per run. Batch size, model time and queue wait are on the worker's `/metrics`.
 
 Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
 Every request except `/healthz` is forwarded to one of them:
