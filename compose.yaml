@@ -29,6 +29,35 @@ services:
     build: *worker
     command: -delay-dist=lognormal -slow-rate=1 -slow-factor=5
 
+  # Real embedding workers behind their own gateway, started only with
+  # --profile model. The image downloads the model when it is built.
+  model-gateway:
+    profiles: [model]
+    build:
+      context: .
+      target: gateway
+    command:
+      - -addr=:8080
+      - -backend=http://model1:9000,http://model2:9000
+      - -policy=least-conn
+    ports:
+      - "${MODEL_GATEWAY_PORT:-8081}:8080"
+    depends_on:
+      - model1
+      - model2
+
+  model1:
+    profiles: [model]
+    build: &model
+      context: .
+      target: worker
+    command: -threads=2
+
+  model2:
+    profiles: [model]
+    build: *model
+    command: -threads=2
+
   prometheus:
     image: prom/prometheus:v3.4.1
     volumes:
