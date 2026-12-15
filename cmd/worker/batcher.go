@@ -8,6 +8,7 @@ import (
 // job is one request's token sequences waiting for the model.
 type job struct {
 	inputs [][]int64
+	queued time.Time
 	done   chan result // buffered, so the batcher never blocks on a gone caller
 }
 
@@ -32,6 +33,8 @@ type batcher struct {
 
 	// after starts a timer; tests replace it to avoid the real clock.
 	after func(time.Duration) (<-chan time.Time, func())
+	// metrics, when set, records every batch.
+	metrics *metrics
 }
 
 func newBatcher(maxBatch int, maxWait time.Duration, run func([][]int64) ([][]float32, error)) *batcher {
@@ -51,7 +54,7 @@ func startTimer(d time.Duration) (<-chan time.Time, func()) {
 
 // embed queues inputs and waits for their vectors.
 func (b *batcher) embed(inputs [][]int64) ([][]float32, error) {
-	j := &job{inputs: inputs, done: make(chan result, 1)}
+	j := &job{inputs: inputs, queued: time.Now(), done: make(chan result, 1)}
 	b.jobs <- j
 	r := <-j.done
 	return r.vecs, r.err
@@ -112,7 +115,11 @@ func (b *batcher) runBatch(batch []*job, size int) {
 	for _, j := range batch {
 		seqs = append(seqs, j.inputs...)
 	}
+	start := time.Now()
 	vecs, err := b.run(seqs)
+	if b.metrics != nil {
+		b.metrics.observeBatch(start, size, time.Since(start), batch)
+	}
 	if err == nil && len(vecs) != len(seqs) {
 		err = fmt.Errorf("model returned %d vectors for %d inputs", len(vecs), len(seqs))
 	}

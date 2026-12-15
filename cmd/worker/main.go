@@ -144,11 +144,14 @@ func main() {
 	defer m.close()
 
 	b := newBatcher(*maxBatch, *maxWait, m.embed)
+	b.metrics = newMetrics()
 	go b.loop()
 	wk := &worker{tok: tok, batcher: b}
+	mux := wk.mux()
+	mux.Handle("GET /metrics", b.metrics.handler())
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           wk.mux(),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s)", *addr, *dir, *threads, *maxBatch, *maxWait)
