@@ -158,6 +158,7 @@ func main() {
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
+	retryBudgetRatio := flag.Float64("retry-budget", 0.2, "retries allowed as a fraction of requests, on top of a reserve of 10 (0 = no limit)")
 	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
 	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
@@ -171,8 +172,12 @@ func main() {
 	if *backendFlag == "" {
 		fatal("-backend is required")
 	}
-	if *retries < 0 {
-		fatal("-retries must be >= 0")
+	if *retries < 0 || *retryBudgetRatio < 0 {
+		fatal("-retries and -retry-budget must be >= 0")
+	}
+	retry := retryConfig{max: *retries}
+	if *retryBudgetRatio > 0 {
+		retry.budget = newRetryBudget(*retryBudgetRatio)
 	}
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
@@ -182,7 +187,7 @@ func main() {
 		fatal(err.Error())
 	}
 
-	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax}, retryConfig{max: *retries})
+	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax}, retry)
 	if err != nil {
 		fatal(err.Error())
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/garciaa047/inference-gateway/internal/balancer"
 )
@@ -19,7 +20,46 @@ const maxBody = 1 << 20
 const maxHeldBody = 64 << 10
 
 type retryConfig struct {
-	max int // extra attempts, each on a backend not tried yet
+	max    int          // extra attempts, each on a backend not tried yet
+	budget *retryBudget // nil means no limit
+}
+
+// retryReserve is how many retries the budget holds when full, so a gateway with
+// little traffic can still retry.
+const retryReserve = 10
+
+// retryBudget limits retries to a fraction of the requests the gateway gets.
+// Without it, when several backends fail at once, every request is sent up to
+// 1+max times and the extra load lands on the backends that are left. Each
+// request adds ratio to the budget, each retry takes one, and the budget holds
+// at most retryReserve.
+type retryBudget struct {
+	ratio float64
+
+	mu     sync.Mutex
+	tokens float64
+}
+
+func newRetryBudget(ratio float64) *retryBudget {
+	return &retryBudget{ratio: ratio, tokens: retryReserve}
+}
+
+// request adds one incoming request's share to the budget.
+func (b *retryBudget) request() {
+	b.mu.Lock()
+	b.tokens = min(b.tokens+b.ratio, retryReserve)
+	b.mu.Unlock()
+}
+
+// spend takes one retry from the budget and reports whether there was one.
+func (b *retryBudget) spend() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 // retryable reports whether a response may be retried on another backend: 502
@@ -101,7 +141,8 @@ func copyHeader(dst, src http.Header) {
 
 // forward sends the request to a backend the balancer picks. When the answer is
 // a 502 or 503 it tries again on another backend, up to cfg.max more times, and
-// sends the client the first other answer, or the last failure.
+// sends the client the first other answer, or the last failure. Retries stop
+// early when the retry budget is spent.
 func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg retryConfig) {
 	var body []byte
 	if cfg.max > 0 {
@@ -116,11 +157,18 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			http.Error(w, "reading request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if cfg.budget != nil {
+			cfg.budget.request()
+		}
 	}
 
 	var tried []*balancer.Backend
 	var last *attempt
 	for len(tried) <= cfg.max {
+		// Check the budget before picking: a pick moves the round-robin position.
+		if last != nil && cfg.budget != nil && !cfg.budget.spend() {
+			break
+		}
 		b := bal.Pick(tried...)
 		if b == nil {
 			break

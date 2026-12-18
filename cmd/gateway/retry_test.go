@@ -123,3 +123,48 @@ func TestRetryRejectsLargeBody(t *testing.T) {
 		t.Error("oversized request was forwarded")
 	}
 }
+
+func TestRetryBudget(t *testing.T) {
+	b := newRetryBudget(0.5)
+	for i := 0; i < retryReserve; i++ {
+		if !b.spend() {
+			t.Fatalf("retry %d refused, want the full reserve of %d", i, retryReserve)
+		}
+	}
+	if b.spend() {
+		t.Fatal("retry allowed with the reserve spent")
+	}
+	b.request()
+	if b.spend() {
+		t.Fatal("half a token allowed a retry")
+	}
+	b.request()
+	if !b.spend() {
+		t.Fatal("two requests at ratio 0.5 did not earn a retry")
+	}
+	for i := 0; i < 100; i++ {
+		b.request()
+	}
+	if b.tokens != retryReserve {
+		t.Fatalf("budget grew to %v, want it capped at %d", b.tokens, retryReserve)
+	}
+}
+
+func TestRetriesStopWhenBudgetSpent(t *testing.T) {
+	busy := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }
+	a, na := countingServer(t, busy)
+	b, nb := countingServer(t, busy)
+	// An empty budget at 0.25 earns one retry every 4 requests.
+	mux, _, err := newMux([]*url.URL{a, b}, "round-robin", 0, ejectConfig{},
+		retryConfig{max: 1, budget: &retryBudget{ratio: 0.25}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 20; i++ {
+		post(mux, "{}")
+	}
+	if n := na.Load() + nb.Load(); n != 25 {
+		t.Errorf("backends got %d attempts for 20 requests, want 25 (5 retries)", n)
+	}
+}
