@@ -16,10 +16,21 @@ import (
 	"github.com/garciaa047/inference-gateway/internal/balancer"
 )
 
+// statusClientClosed is the status recorded when the client went away before the
+// backend answered. It is the code nginx uses for this; the client never sees it.
+const statusClientClosed = 499
+
 // proxyError returns an error handler for one backend. It answers 504 when the
-// upstream timeout fired and 502 for any other failure to get a response.
+// upstream timeout fired, 499 when the client gave up first, and 502 for any
+// other failure to get a response.
 func proxyError(backend *url.URL) func(http.ResponseWriter, *http.Request, error) {
 	return func(w http.ResponseWriter, r *http.Request, err error) {
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			// Not the backend's fault, so don't count it as a 502 against it.
+			slog.Info("client closed request", "backend", backend.String(), "method", r.Method, "path", r.URL.Path)
+			w.WriteHeader(statusClientClosed)
+			return
+		}
 		status := http.StatusBadGateway
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout

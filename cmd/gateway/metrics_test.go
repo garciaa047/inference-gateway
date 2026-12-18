@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,4 +80,25 @@ func TestMetricsInFlight(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/embed", nil))
 	wantMetric(t, during, `gateway_requests_in_flight{backend="b"} 1`)
 	wantMetric(t, scrape(t, m.handler()), `gateway_requests_in_flight{backend="b"} 0`)
+}
+
+func TestClientCancelNotCountedAs502(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	mux := mustMux(t, []*url.URL{u}, "round-robin", 0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the client is gone before the gateway forwards the request
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil).WithContext(ctx))
+
+	if rec.Code != statusClientClosed {
+		t.Errorf("status = %d, want %d", rec.Code, statusClientClosed)
+	}
+	body := scrape(t, mux)
+	wantMetric(t, body, `gateway_requests_total{backend="`+backend.URL+`",code="499"} 1`)
+	if strings.Contains(body, `code="502"`) {
+		t.Error("client cancellation was counted as a 502")
+	}
 }
