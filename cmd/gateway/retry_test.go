@@ -1,0 +1,125 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// countingServer serves h and counts the requests it gets.
+func countingServer(t *testing.T, h http.HandlerFunc) (*url.URL, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	return u, &n
+}
+
+func deadURL(t *testing.T) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	u, _ := url.Parse(srv.URL)
+	srv.Close()
+	return u
+}
+
+func retryMux(t *testing.T, urls []*url.URL, retries int) *http.ServeMux {
+	t.Helper()
+	mux, _, err := newMux(urls, "round-robin", 0, ejectConfig{}, retryConfig{max: retries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mux
+}
+
+func post(mux http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", strings.NewReader(body)))
+	return rec
+}
+
+func TestRetryOnAnotherBackend(t *testing.T) {
+	good, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	mux := retryMux(t, []*url.URL{deadURL(t), good}, 1)
+
+	for i := 0; i < 4; i++ {
+		if rec := post(mux, "{}"); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, want 200 after a retry", i, rec.Code)
+		}
+	}
+}
+
+func TestRetryResendsBodyAndDropsFailedHeaders(t *testing.T) {
+	busy, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("X-From", "busy")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, "busy\n")
+	})
+	echo, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(w, r.Body)
+	})
+	mux := retryMux(t, []*url.URL{busy, echo}, 1)
+
+	rec := post(mux, `{"inputs":["hello"]}`)
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"inputs":["hello"]}` {
+		t.Fatalf("got %d %q, want 200 with the request body echoed", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-From"); got != "" {
+		t.Errorf("header from the failed attempt leaked into the response: X-From=%q", got)
+	}
+}
+
+func TestRetryGivesUpWithLastFailure(t *testing.T) {
+	failing := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, "overloaded\n")
+	}
+	a, na := countingServer(t, failing)
+	b, nb := countingServer(t, failing)
+	c, nc := countingServer(t, failing)
+	mux := retryMux(t, []*url.URL{a, b, c}, 1)
+
+	rec := post(mux, "{}")
+	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "overloaded\n" {
+		t.Fatalf("got %d %q, want the backend's 503", rec.Code, rec.Body.String())
+	}
+	if n := na.Load() + nb.Load() + nc.Load(); n != 2 {
+		t.Errorf("backends got %d attempts, want 2 (one retry)", n)
+	}
+}
+
+func TestNoRetryOnServerError(t *testing.T) {
+	broken, nb := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	good, ng := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	mux := retryMux(t, []*url.URL{broken, good}, 1)
+
+	if rec := post(mux, "{}"); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 passed through", rec.Code)
+	}
+	if nb.Load() != 1 || ng.Load() != 0 {
+		t.Errorf("attempts: broken %d, good %d; want 1 and 0", nb.Load(), ng.Load())
+	}
+}
+
+func TestRetryRejectsLargeBody(t *testing.T) {
+	good, n := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	mux := retryMux(t, []*url.URL{good}, 1)
+
+	if rec := post(mux, strings.Repeat("x", maxBody+1)); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", rec.Code)
+	}
+	if n.Load() != 0 {
+		t.Error("oversized request was forwarded")
+	}
+}
