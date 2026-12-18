@@ -91,7 +91,7 @@ const maxIdlePerBackend = 1024
 
 // newMux builds the gateway handler and returns it with its backends. A timeout of
 // zero means no upstream timeout.
-func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectConfig) (*http.ServeMux, []*balancer.Backend, error) {
+func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectConfig, retry retryConfig) (*http.ServeMux, []*balancer.Backend, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
@@ -127,12 +127,7 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectCo
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		b := bal.Pick()
-		if b == nil {
-			http.Error(w, "no healthy backends", http.StatusServiceUnavailable)
-			return
-		}
-		b.ServeHTTP(w, r)
+		forward(w, r, bal, retry)
 	})
 	return mux, backends, nil
 }
@@ -162,6 +157,7 @@ func main() {
 	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
+	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
 	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
 	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
@@ -175,6 +171,9 @@ func main() {
 	if *backendFlag == "" {
 		fatal("-backend is required")
 	}
+	if *retries < 0 {
+		fatal("-retries must be >= 0")
+	}
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
 	}
@@ -183,7 +182,7 @@ func main() {
 		fatal(err.Error())
 	}
 
-	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax})
+	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax}, retryConfig{max: *retries})
 	if err != nil {
 		fatal(err.Error())
 	}

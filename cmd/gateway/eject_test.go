@@ -85,7 +85,7 @@ func TestGatewayEjectsFailingBackend(t *testing.T) {
 
 	bu, _ := url.Parse(bad.URL)
 	gu, _ := url.Parse(good.URL)
-	mux, _, err := newMux([]*url.URL{bu, gu}, "round-robin", 0, ejectConfig{threshold: 2, duration: time.Hour})
+	mux, _, err := newMux([]*url.URL{bu, gu}, "round-robin", 0, ejectConfig{threshold: 2, duration: time.Hour}, retryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,151 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+
+	"github.com/garciaa047/inference-gateway/internal/balancer"
+)
+
+// maxBody is the largest request body the gateway reads into memory so it can
+// resend it. It matches the worker's own limit.
+const maxBody = 1 << 20
+
+// maxHeldBody caps how much of a failed response is kept in case it is the one
+// sent to the client after all. Error bodies are short.
+const maxHeldBody = 64 << 10
+
+type retryConfig struct {
+	max int // extra attempts, each on a backend not tried yet
+}
+
+// retryable reports whether a response may be retried on another backend: 502
+// (backend unreachable or broken response) and 503 (backend unavailable).
+// Embedding requests are idempotent, so sending one twice is safe. A 504 is
+// not retried because the request's deadline is already spent.
+func retryable(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable
+}
+
+// attempt is the response writer for one try. A retryable response is held
+// back instead of sent, so the request can go to another backend; anything
+// else goes straight to the client.
+type attempt struct {
+	w      http.ResponseWriter
+	header http.Header
+	status int
+	held   bool
+	body   bytes.Buffer
+}
+
+func newAttempt(w http.ResponseWriter) *attempt {
+	return &attempt{w: w, header: http.Header{}}
+}
+
+func (a *attempt) Header() http.Header {
+	if a.status != 0 && !a.held {
+		return a.w.Header() // passed through; trailers are set here after the body
+	}
+	return a.header
+}
+
+func (a *attempt) WriteHeader(code int) {
+	if a.status != 0 {
+		return
+	}
+	a.status = code
+	if retryable(code) {
+		a.held = true
+		return
+	}
+	copyHeader(a.w.Header(), a.header)
+	a.w.WriteHeader(code)
+}
+
+func (a *attempt) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.WriteHeader(http.StatusOK)
+	}
+	if !a.held {
+		return a.w.Write(p)
+	}
+	if room := maxHeldBody - a.body.Len(); room > 0 {
+		a.body.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// FlushError lets the proxy flush streamed responses; held ones are not sent.
+func (a *attempt) FlushError() error {
+	if a.status == 0 || a.held {
+		return nil
+	}
+	return http.NewResponseController(a.w).Flush()
+}
+
+// send writes a held response to the client.
+func (a *attempt) send() {
+	copyHeader(a.w.Header(), a.header)
+	a.w.WriteHeader(a.status)
+	a.w.Write(a.body.Bytes())
+}
+
+func copyHeader(dst, src http.Header) {
+	for k, v := range src {
+		dst[k] = v
+	}
+}
+
+// forward sends the request to a backend the balancer picks. When the answer is
+// a 502 or 503 it tries again on another backend, up to cfg.max more times, and
+// sends the client the first other answer, or the last failure.
+func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg retryConfig) {
+	var body []byte
+	if cfg.max > 0 {
+		var err error
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "reading request body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	var tried []*balancer.Backend
+	var last *attempt
+	for len(tried) <= cfg.max {
+		b := bal.Pick(tried...)
+		if b == nil {
+			break
+		}
+		if last != nil {
+			slog.Info("retrying on another backend", "failed", tried[len(tried)-1].URL.Redacted(), "status", last.status, "next", b.URL.Redacted())
+		}
+		tried = append(tried, b)
+		if cfg.max > 0 {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+		}
+		a := newAttempt(w)
+		b.ServeHTTP(a, r)
+		if !a.held {
+			return
+		}
+		last = a
+		if r.Context().Err() != nil {
+			break // client gone or deadline spent
+		}
+	}
+	if last == nil {
+		http.Error(w, "no healthy backends", http.StatusServiceUnavailable)
+		return
+	}
+	last.send()
+}

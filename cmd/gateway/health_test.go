@@ -107,7 +107,7 @@ func TestCheckHealthLoop(t *testing.T) {
 }
 
 func TestGatewayAnswers503WhenAllBackendsDown(t *testing.T) {
-	mux, backends, err := newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, "least-conn", 0, ejectConfig{})
+	mux, backends, err := newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, "least-conn", 0, ejectConfig{}, retryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
