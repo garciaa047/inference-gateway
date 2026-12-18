@@ -55,10 +55,21 @@ func (b *Backend) SetHealthy(ok bool) bool {
 	return b.down.Swap(!ok) != !ok
 }
 
-// Balancer picks the backend for the next request, or returns nil when every
-// backend is down. Implementations are safe for concurrent use.
+// Balancer picks the backend for the next request, leaving out the backends in
+// skip (used to retry on a different one). It returns nil when every backend is
+// down or skipped. Implementations are safe for concurrent use.
 type Balancer interface {
-	Pick() *Backend
+	Pick(skip ...*Backend) *Backend
+}
+
+// usable reports whether b is healthy and not in skip.
+func usable(b *Backend, skip []*Backend) bool {
+	for _, s := range skip {
+		if s == b {
+			return false
+		}
+	}
+	return b.Healthy()
 }
 
 // New returns the balancer for the named policy.
@@ -81,11 +92,11 @@ type RoundRobin struct {
 	next     atomic.Uint64
 }
 
-func (rr *RoundRobin) Pick() *Backend {
+func (rr *RoundRobin) Pick(skip ...*Backend) *Backend {
 	n := uint64(len(rr.backends))
 	start := rr.next.Add(1) - 1
 	for i := uint64(0); i < n; i++ {
-		if b := rr.backends[(start+i)%n]; b.Healthy() {
+		if b := rr.backends[(start+i)%n]; usable(b, skip) {
 			return b
 		}
 	}
@@ -100,13 +111,13 @@ type LeastConn struct {
 	next     atomic.Uint64
 }
 
-func (lc *LeastConn) Pick() *Backend {
+func (lc *LeastConn) Pick(skip ...*Backend) *Backend {
 	n := uint64(len(lc.backends))
 	start := lc.next.Add(1) - 1
 	var best *Backend
 	for i := uint64(0); i < n; i++ {
 		b := lc.backends[(start+i)%n]
-		if b.Healthy() && (best == nil || b.InFlight() < best.InFlight()) {
+		if usable(b, skip) && (best == nil || b.InFlight() < best.InFlight()) {
 			best = b
 		}
 	}

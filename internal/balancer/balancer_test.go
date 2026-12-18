@@ -174,3 +174,19 @@ func TestPoliciesSkipEjectedBackends(t *testing.T) {
 		}
 	}
 }
+
+func TestPoliciesSkipGivenBackends(t *testing.T) {
+	for _, policy := range []string{"round-robin", "least-conn"} {
+		bs := newBackends(3)
+		bs[1].inflight.Store(5) // least-conn would pick bs[0] or bs[2] first
+		bal, _ := New(policy, bs)
+		for i := 0; i < 6; i++ {
+			if got := bal.Pick(bs[0], bs[2]); got != bs[1] {
+				t.Fatalf("%s: picked a skipped backend", policy)
+			}
+		}
+		if got := bal.Pick(bs...); got != nil {
+			t.Errorf("%s with every backend skipped: got a backend, want nil", policy)
+		}
+	}
+}
