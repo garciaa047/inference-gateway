@@ -91,7 +91,7 @@ const maxIdlePerBackend = 1024
 
 // newMux builds the gateway handler and returns it with its backends. A timeout of
 // zero means no upstream timeout.
-func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeMux, []*balancer.Backend, error) {
+func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectConfig) (*http.ServeMux, []*balancer.Backend, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
@@ -102,7 +102,13 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration) (*http.ServeM
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = transport
 		p.ErrorHandler = proxyError(u)
-		backends = append(backends, &balancer.Backend{URL: u, Handler: m.instrument(u.Redacted(), p)})
+		b := &balancer.Backend{URL: u}
+		var h http.Handler = p
+		if eject.threshold > 0 {
+			h = newEjector(b, eject).wrap(h)
+		}
+		b.Handler = m.instrument(u.Redacted(), h)
+		backends = append(backends, b)
 	}
 	bal, err := balancer.New(policy, backends)
 	if err != nil {
@@ -158,6 +164,8 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
 	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
+	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
+	ejectTime := flag.Duration("eject-time", 5*time.Second, "how long an ejected backend gets no requests")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -166,12 +174,15 @@ func main() {
 	if *backendFlag == "" {
 		fatal("-backend is required")
 	}
+	if *ejectAfter < 0 || (*ejectAfter > 0 && *ejectTime <= 0) {
+		fatal("-eject-after must be >= 0 and -eject-time > 0")
+	}
 	backends, err := parseBackends(*backendFlag)
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	mux, pool, err := newMux(backends, *policy, *timeout)
+	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime})
 	if err != nil {
 		fatal(err.Error())
 	}

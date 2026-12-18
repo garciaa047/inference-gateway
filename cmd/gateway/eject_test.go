@@ -1,0 +1,99 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/garciaa047/inference-gateway/internal/balancer"
+)
+
+// fakeClock is a settable time source for ejectors.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time          { return c.t }
+func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+
+func testEjector(threshold int, d time.Duration) (*ejector, *fakeClock) {
+	u, _ := url.Parse("http://backend:9000")
+	clock := &fakeClock{t: time.Now()}
+	e := newEjector(&balancer.Backend{URL: u}, ejectConfig{threshold: threshold, duration: d})
+	e.now = clock.now
+	return e, clock
+}
+
+func TestEjectAfterConsecutiveErrors(t *testing.T) {
+	e, _ := testEjector(3, time.Hour)
+	for _, code := range []int{500, 502, 200, 503, 504, 404} {
+		e.record(code)
+	}
+	if !e.backend.Healthy() {
+		t.Fatal("ejected although errors were never 3 in a row")
+	}
+	for i := 0; i < 3; i++ {
+		e.record(502)
+	}
+	if e.backend.Healthy() {
+		t.Fatal("not ejected after 3 errors in a row")
+	}
+}
+
+func TestEjectionEnds(t *testing.T) {
+	e, clock := testEjector(2, 10*time.Second)
+	e.record(502)
+	e.record(502)
+	e.backend.EjectUntil(clock.t.Add(-time.Second)) // the real clock can't be moved; end it by hand
+	clock.advance(10 * time.Second)
+
+	// Errors from requests that were in flight count again only after the end.
+	e.record(502)
+	if !e.backend.Healthy() {
+		t.Fatal("one error after the ejection ended ejected the backend again")
+	}
+	e.record(502)
+	if e.backend.Healthy() {
+		t.Fatal("backend that keeps failing was not ejected again")
+	}
+}
+
+func TestErrorsDuringEjectionIgnored(t *testing.T) {
+	e, clock := testEjector(2, 10*time.Second)
+	e.record(502)
+	e.record(502)
+	first := e.until
+	clock.advance(time.Second)
+	for i := 0; i < 4; i++ {
+		e.record(502)
+	}
+	if e.until != first {
+		t.Fatalf("errors during an ejection moved its end from %v to %v", first, e.until)
+	}
+}
+
+func TestGatewayEjectsFailingBackend(t *testing.T) {
+	var badHits atomic.Int32
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer good.Close()
+
+	bu, _ := url.Parse(bad.URL)
+	gu, _ := url.Parse(good.URL)
+	mux, _, err := newMux([]*url.URL{bu, gu}, "round-robin", 0, ejectConfig{threshold: 2, duration: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 10; i++ {
+		mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/embed", nil))
+	}
+	if n := badHits.Load(); n != 2 {
+		t.Fatalf("failing backend got %d requests, want 2 before it was ejected", n)
+	}
+}

@@ -18,7 +18,7 @@ import (
 
 func mustMux(t *testing.T, urls []*url.URL, policy string, timeout time.Duration) *http.ServeMux {
 	t.Helper()
-	mux, _, err := newMux(urls, policy, timeout)
+	mux, _, err := newMux(urls, policy, timeout, ejectConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestLeastConnAvoidsBusyBackend(t *testing.T) {
 }
 
 func TestUnknownPolicy(t *testing.T) {
-	if _, _, err := newMux([]*url.URL{{Scheme: "http", Host: "a:1"}}, "random", 0); err == nil {
+	if _, _, err := newMux([]*url.URL{{Scheme: "http", Host: "a:1"}}, "random", 0, ejectConfig{}); err == nil {
 		t.Fatal("newMux with unknown policy: want error")
 	}
 }
