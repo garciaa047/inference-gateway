@@ -50,6 +50,9 @@ left it answers 503.
 After `-eject-after` 5xx responses in a row (default 5, 0 turns it off) a backend gets no
 requests for `-eject-time` (default `5s`). Each time it is ejected again before a
 successful request, the time doubles, up to `-eject-max-time` (default `1m`).
+A request that gets a 502 or 503 is sent again to another backend, up to `-retries` times
+(default 1). Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
+means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
 Prometheus metrics are served on `/metrics`.
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
