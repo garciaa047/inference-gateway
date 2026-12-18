@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func newBackends(n int) []*Backend {
@@ -141,6 +142,35 @@ func TestLeastConnIgnoresIdleDownBackend(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		if got := lc.Pick(); got != bs[1] {
 			t.Fatal("picked the down backend")
+		}
+	}
+}
+
+func TestEjectUntil(t *testing.T) {
+	b := &Backend{}
+	b.EjectUntil(time.Now().Add(time.Hour))
+	if b.Healthy() {
+		t.Fatal("ejected backend is healthy")
+	}
+	b.EjectUntil(time.Now().Add(-time.Millisecond))
+	if !b.Healthy() {
+		t.Fatal("backend whose ejection ended is not healthy")
+	}
+	b.SetHealthy(false)
+	if b.Healthy() {
+		t.Fatal("backend marked down is healthy after its ejection ended")
+	}
+}
+
+func TestPoliciesSkipEjectedBackends(t *testing.T) {
+	for _, policy := range []string{"round-robin", "least-conn"} {
+		bs := newBackends(2)
+		bs[0].EjectUntil(time.Now().Add(time.Hour))
+		bal, _ := New(policy, bs)
+		for i := 0; i < 4; i++ {
+			if got := bal.Pick(); got != bs[1] {
+				t.Fatalf("%s picked an ejected backend", policy)
+			}
 		}
 	}
 }

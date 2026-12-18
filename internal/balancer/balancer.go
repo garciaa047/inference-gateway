@@ -6,17 +6,19 @@ import (
 	"net/http"
 	"net/url"
 	"sync/atomic"
+	"time"
 )
 
 // Backend is one upstream server. Requests served through it are counted while
 // they are in flight, which the least-connections policy uses. A backend starts
-// healthy; balancers skip it while it is marked down.
+// healthy; balancers skip it while it is marked down or ejected.
 type Backend struct {
 	URL     *url.URL
 	Handler http.Handler
 
-	inflight atomic.Int64
-	down     atomic.Bool
+	inflight     atomic.Int64
+	down         atomic.Bool
+	ejectedUntil atomic.Int64 // unix nanoseconds, 0 if never ejected
 }
 
 // ServeHTTP forwards the request to the backend's handler and tracks it as in
@@ -32,9 +34,20 @@ func (b *Backend) InFlight() int64 {
 	return b.inflight.Load()
 }
 
-// Healthy reports whether the backend may receive requests.
+// Healthy reports whether the backend may receive requests: it is not marked
+// down and not ejected.
 func (b *Backend) Healthy() bool {
-	return !b.down.Load()
+	if b.down.Load() {
+		return false
+	}
+	until := b.ejectedUntil.Load()
+	return until == 0 || time.Now().UnixNano() >= until
+}
+
+// EjectUntil keeps balancers off the backend until t. Being marked down by a
+// health check is separate: a backend is picked again only when both allow it.
+func (b *Backend) EjectUntil(t time.Time) {
+	b.ejectedUntil.Store(t.UnixNano())
 }
 
 // SetHealthy marks the backend up or down and reports whether that changed it.
