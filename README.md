@@ -47,6 +47,9 @@ A backend that times out gets a 504, one that can't be reached a 502.
 The gateway probes each backend's `/healthz` every `-health-interval` (default `2s`, 0
 turns it off, `-health-timeout` default `1s`) and skips backends that fail; with none
 left it answers 503.
+After `-eject-after` 5xx responses in a row (default 5, 0 turns it off) a backend gets no
+requests for `-eject-time` (default `5s`). Each time it is ejected again before a
+successful request, the time doubles, up to `-eject-max-time` (default `1m`).
 Prometheus metrics are served on `/metrics`.
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
