@@ -165,7 +165,8 @@ func main() {
 	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
 	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
-	ejectTime := flag.Duration("eject-time", 5*time.Second, "how long an ejected backend gets no requests")
+	ejectTime := flag.Duration("eject-time", 5*time.Second, "how long a first ejection lasts; it doubles each time the backend is ejected again before a success")
+	ejectMax := flag.Duration("eject-max-time", time.Minute, "longest ejection")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -174,15 +175,15 @@ func main() {
 	if *backendFlag == "" {
 		fatal("-backend is required")
 	}
-	if *ejectAfter < 0 || (*ejectAfter > 0 && *ejectTime <= 0) {
-		fatal("-eject-after must be >= 0 and -eject-time > 0")
+	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
+		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
 	}
 	backends, err := parseBackends(*backendFlag)
 	if err != nil {
 		fatal(err.Error())
 	}
 
-	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime})
+	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax})
 	if err != nil {
 		fatal(err.Error())
 	}

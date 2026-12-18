@@ -20,7 +20,7 @@ func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func testEjector(threshold int, d time.Duration) (*ejector, *fakeClock) {
 	u, _ := url.Parse("http://backend:9000")
 	clock := &fakeClock{t: time.Now()}
-	e := newEjector(&balancer.Backend{URL: u}, ejectConfig{threshold: threshold, duration: d})
+	e := newEjector(&balancer.Backend{URL: u}, ejectConfig{threshold: threshold, duration: d, max: 8 * d})
 	e.now = clock.now
 	return e, clock
 }
@@ -95,5 +95,47 @@ func TestGatewayEjectsFailingBackend(t *testing.T) {
 	}
 	if n := badHits.Load(); n != 2 {
 		t.Fatalf("failing backend got %d requests, want 2 before it was ejected", n)
+	}
+}
+
+// ejectAgain lets the current ejection end and fails threshold requests, and
+// returns how long the new ejection lasts.
+func ejectAgain(e *ejector, clock *fakeClock) time.Duration {
+	clock.t = e.until
+	for i := 0; i < e.cfg.threshold; i++ {
+		e.record(502)
+	}
+	return e.until.Sub(clock.t)
+}
+
+func TestEjectionBackoffDoublesAndCaps(t *testing.T) {
+	e, clock := testEjector(1, time.Second)
+	var got []time.Duration
+	for i := 0; i < 6; i++ {
+		got = append(got, ejectAgain(e, clock))
+	}
+	want := []time.Duration{1, 2, 4, 8, 8, 8}
+	for i := range want {
+		if got[i] != want[i]*time.Second {
+			t.Fatalf("ejection times = %v, want %v seconds", got, want)
+		}
+	}
+}
+
+func TestSuccessAfterReadmissionResetsBackoff(t *testing.T) {
+	e, clock := testEjector(1, time.Second)
+	ejectAgain(e, clock)
+	ejectAgain(e, clock) // 2s
+
+	// A success from a request that started before the ejection keeps the backoff.
+	e.record(200)
+	if d := ejectAgain(e, clock); d != 4*time.Second {
+		t.Fatalf("ejection after a stale success lasted %v, want 4s", d)
+	}
+
+	clock.t = e.until
+	e.record(200)
+	if d := ejectAgain(e, clock); d != time.Second {
+		t.Fatalf("ejection after a success lasted %v, want the base 1s", d)
 	}
 }

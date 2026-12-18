@@ -13,20 +13,24 @@ import (
 // A zero threshold turns ejection off.
 type ejectConfig struct {
 	threshold int           // consecutive 5xx responses that eject a backend
-	duration  time.Duration // how long an ejection lasts
+	duration  time.Duration // how long the first ejection lasts
+	max       time.Duration // cap on the doubled ejection time
 }
 
 // ejector watches the responses of one backend and ejects it after threshold
 // 5xx responses in a row. This catches a backend that answers health checks but
 // fails real requests, and reacts faster than the next probe when it crashes.
+// After an ejection ends the backend gets requests again; if it is ejected again
+// before serving a successful one, the ejection lasts twice as long, up to max.
 type ejector struct {
 	backend *balancer.Backend
 	cfg     ejectConfig
 	now     func() time.Time
 
-	mu    sync.Mutex
-	fails int
-	until time.Time // end of the current ejection
+	mu        sync.Mutex
+	fails     int
+	ejections int       // ejections since the last success, sets the backoff
+	until     time.Time // end of the current ejection
 }
 
 func newEjector(b *balancer.Backend, cfg ejectConfig) *ejector {
@@ -40,6 +44,9 @@ func (e *ejector) record(status int) {
 	now := e.now()
 	if status < 500 {
 		e.fails = 0
+		if !now.Before(e.until) {
+			e.ejections = 0 // a success after re-admission, not one left over from before
+		}
 		return
 	}
 	if now.Before(e.until) {
@@ -50,9 +57,24 @@ func (e *ejector) record(status int) {
 		return
 	}
 	e.fails = 0
-	e.until = now.Add(e.cfg.duration)
+	d := e.backoff()
+	e.ejections++
+	e.until = now.Add(d)
 	e.backend.EjectUntil(e.until)
-	slog.Warn("backend ejected", "backend", e.backend.URL.Redacted(), "for", e.cfg.duration, "after_errors", e.cfg.threshold)
+	slog.Warn("backend ejected", "backend", e.backend.URL.Redacted(), "for", d, "after_errors", e.cfg.threshold, "ejections", e.ejections)
+}
+
+// backoff is how long the next ejection lasts: duration, doubled for each
+// ejection since the last success, capped at max.
+func (e *ejector) backoff() time.Duration {
+	d := e.cfg.duration
+	for i := 0; i < e.ejections && d < e.cfg.max; i++ {
+		d *= 2
+	}
+	if e.cfg.max > 0 && d > e.cfg.max {
+		d = e.cfg.max
+	}
+	return d
 }
 
 // wrap returns next with every response it serves passed to record.
