@@ -57,6 +57,19 @@ A request that gets a 502 or 503 is sent again to another backend, up to `-retri
 means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
 Prometheus metrics are served on `/metrics`.
 
+Workers can also join the gateway on their own. Give the gateway an admin port, which is
+kept apart from the public one, and point each worker at it with `-register`:
+
+```
+go run ./cmd/gateway -addr :8080 -admin-addr :8090
+go run ./cmd/fakeworker -addr :9000 -register http://localhost:8090
+```
+
+A worker sends a heartbeat every `-heartbeat` (default `2s`); the gateway drops a
+registered worker it has not heard from for `-heartbeat-ttl` (default `6s`). Workers
+announce `http://localhost:<port>` unless `-advertise` gives another URL. Backends from
+`-backend` never expire, and both can be used together.
+
 To run the gateway with three fake workers (one of them slow) in Docker instead:
 
 ```
