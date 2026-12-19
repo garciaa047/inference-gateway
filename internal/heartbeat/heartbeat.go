@@ -1,0 +1,73 @@
+// Package heartbeat registers a worker with the gateway and keeps it
+// registered. The gateway drops a worker it has not heard from for a while, so
+// a worker that dies leaves the pool without anyone telling the gateway.
+package heartbeat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Run sends self to the gateway's admin URL now and then every interval until
+// ctx ends. A failed heartbeat is logged and tried again at the next tick.
+func Run(ctx context.Context, client *http.Client, admin *url.URL, self string, interval time.Duration) {
+	endpoint := admin.JoinPath("register").String()
+	body, _ := json.Marshal(map[string]string{"url": self})
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	up := false
+	for first := true; ; first = false {
+		err := send(ctx, client, endpoint, body)
+		if ctx.Err() != nil {
+			return
+		}
+		// Log changes only, so a gateway that is down doesn't fill the log.
+		if err == nil && !up {
+			log.Printf("registered with %s as %s", endpoint, self)
+		}
+		if err != nil && (up || first) {
+			log.Printf("heartbeat to %s failed, retrying every %s: %v", endpoint, interval, err)
+		}
+		up = err == nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func send(ctx context.Context, client *http.Client, endpoint string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("gateway answered %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// SelfURL returns the URL the gateway should use to reach a worker listening on
+// addr: addr itself when it names a host, otherwise localhost.
+func SelfURL(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "http://localhost" + addr
+	}
+	return "http://" + addr
+}

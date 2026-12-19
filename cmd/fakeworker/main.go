@@ -4,14 +4,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"hash/fnv"
 	"log"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
+
+	"github.com/garciaa047/inference-gateway/internal/heartbeat"
 )
 
 type embedRequest struct {
@@ -91,6 +95,9 @@ func main() {
 	slowFactor := flag.Float64("slow-factor", 10, "how many times longer a slow request takes")
 	errorRate := flag.Float64("error-rate", 0, "fraction of requests answered with 500")
 	hangRate := flag.Float64("hang-rate", 0, "fraction of requests that never get an answer (held until the client gives up)")
+	register := flag.String("register", "", "gateway admin URL to register with and send heartbeats to (empty disables)")
+	advertise := flag.String("advertise", "", "URL the gateway should use to reach this worker (default: from -addr)")
+	beat := flag.Duration("heartbeat", 2*time.Second, "time between heartbeats")
 	crashAfter := flag.Duration("crash-after", 0, "exit with an error this long after starting, like a crashed worker (0 = never)")
 	flag.Parse()
 
@@ -115,6 +122,22 @@ func main() {
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	if *register != "" {
+		admin, err := url.Parse(*register)
+		if err != nil || admin.Scheme == "" || admin.Host == "" {
+			log.Fatalf("invalid -register %q: want a URL like http://localhost:8090", *register)
+		}
+		if *beat <= 0 {
+			log.Fatal("-heartbeat must be > 0")
+		}
+		self := *advertise
+		if self == "" {
+			self = heartbeat.SelfURL(*addr)
+		}
+		client := &http.Client{Timeout: time.Second}
+		go heartbeat.Run(context.Background(), client, admin, self, *beat)
 	}
 
 	if *crashAfter > 0 {
