@@ -24,6 +24,7 @@ type embedResponse struct {
 type worker struct {
 	dim     int
 	latency latency
+	faults  faults
 }
 
 // embed returns a vector derived from a hash of the text, so the same input
@@ -47,6 +48,16 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Inputs) == 0 {
 		http.Error(w, "inputs must not be empty", http.StatusBadRequest)
+		return
+	}
+
+	switch wk.faults.pick() {
+	case faultError:
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+		return
+	case faultHang:
+		// Hold the request until the client gives up, like a stuck worker.
+		<-r.Context().Done()
 		return
 	}
 
@@ -77,6 +88,8 @@ func main() {
 	sigma := flag.Float64("delay-sigma", 0.5, "spread of the lognormal delay")
 	slowRate := flag.Float64("slow-rate", 0, "fraction of requests that are slow, 0 to 1 (1 makes the whole worker slow)")
 	slowFactor := flag.Float64("slow-factor", 10, "how many times longer a slow request takes")
+	errorRate := flag.Float64("error-rate", 0, "fraction of requests answered with 500")
+	hangRate := flag.Float64("hang-rate", 0, "fraction of requests that never get an answer (held until the client gives up)")
 	flag.Parse()
 
 	lat := latency{
@@ -90,14 +103,20 @@ func main() {
 		log.Fatal(err)
 	}
 
-	wk := &worker{dim: *dim, latency: lat}
+	flt := faults{errorRate: *errorRate, hangRate: *hangRate}
+	if err := flt.validate(); err != nil {
+		log.Fatal(err)
+	}
+
+	wk := &worker{dim: *dim, latency: lat, faults: flt}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s, slow-rate=%g)", *addr, *dim, *dist, *delay, *slowRate)
+	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s, slow-rate=%g, error-rate=%g, hang-rate=%g)",
+		*addr, *dim, *dist, *delay, *slowRate, *errorRate, *hangRate)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
