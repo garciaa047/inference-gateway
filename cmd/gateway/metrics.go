@@ -17,6 +17,7 @@ type metrics struct {
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
 	inflight *prometheus.GaugeVec
+	retries  *prometheus.CounterVec
 }
 
 func newMetrics() *metrics {
@@ -36,11 +37,18 @@ func newMetrics() *metrics {
 			Name: "gateway_requests_in_flight",
 			Help: "Requests a backend is serving right now.",
 		}, []string{"backend"}),
+		retries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_retries_total",
+			Help: "Retries of failed requests: sent to another backend, or denied by the retry budget.",
+		}, []string{"result"}),
 	}
+	m.retries.WithLabelValues("sent")
+	m.retries.WithLabelValues("budget_exhausted")
 	m.registry.MustRegister(
 		m.requests,
 		m.duration,
 		m.inflight,
+		m.retries,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

@@ -167,4 +167,7 @@ func TestRetriesStopWhenBudgetSpent(t *testing.T) {
 	if n := na.Load() + nb.Load(); n != 25 {
 		t.Errorf("backends got %d attempts for 20 requests, want 25 (5 retries)", n)
 	}
+	body := scrape(t, mux)
+	wantMetric(t, body, `gateway_retries_total{result="sent"} 5`)
+	wantMetric(t, body, `gateway_retries_total{result="budget_exhausted"} 15`)
 }

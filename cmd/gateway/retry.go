@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/garciaa047/inference-gateway/internal/balancer"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // maxBody is the largest request body the gateway reads into memory so it can
@@ -22,6 +23,15 @@ const maxHeldBody = 64 << 10
 type retryConfig struct {
 	max    int          // extra attempts, each on a backend not tried yet
 	budget *retryBudget // nil means no limit
+
+	// Set by newMux; nil in configs that never reach it.
+	retries *prometheus.CounterVec
+}
+
+func (c retryConfig) count(result string) {
+	if c.retries != nil {
+		c.retries.WithLabelValues(result).Inc()
+	}
 }
 
 // retryReserve is how many retries the budget holds when full, so a gateway with
@@ -167,6 +177,7 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 	for len(tried) <= cfg.max {
 		// Check the budget before picking: a pick moves the round-robin position.
 		if last != nil && cfg.budget != nil && !cfg.budget.spend() {
+			cfg.count("budget_exhausted")
 			break
 		}
 		b := bal.Pick(tried...)
@@ -174,6 +185,7 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			break
 		}
 		if last != nil {
+			cfg.count("sent")
 			slog.Info("retrying on another backend", "failed", tried[len(tried)-1].URL.Redacted(), "status", last.status, "next", b.URL.Redacted())
 		}
 		tried = append(tried, b)

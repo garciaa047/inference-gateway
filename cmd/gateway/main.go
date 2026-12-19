@@ -97,6 +97,7 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectCo
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
 
 	m := newMetrics()
+	retry.retries = m.retries
 	var backends []*balancer.Backend
 	for _, u := range urls {
 		p := httputil.NewSingleHostReverseProxy(u)
