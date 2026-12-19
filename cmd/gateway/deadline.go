@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -24,4 +25,26 @@ func setTimeoutHeader(r *http.Request) {
 	// be read as "no deadline".
 	ms := max(time.Until(deadline).Milliseconds(), 1)
 	r.Header.Set(timeoutHeader, strconv.FormatInt(ms, 10))
+}
+
+// maxClientTimeout caps the timeout a client may ask for when the gateway has none.
+const maxClientTimeout = time.Hour
+
+// requestTimeout returns how long the gateway gives r: the client's own
+// timeout header when it is shorter than limit (or limit is 0), else limit. A
+// header that is not a positive number of milliseconds is an error.
+func requestTimeout(r *http.Request, limit time.Duration) (time.Duration, error) {
+	v := r.Header.Get(timeoutHeader)
+	if v == "" {
+		return limit, nil
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || ms <= 0 {
+		return 0, fmt.Errorf("%s must be a positive number of milliseconds", timeoutHeader)
+	}
+	ms = min(ms, maxClientTimeout.Milliseconds()) // keeps the Duration from overflowing
+	if d := time.Duration(ms) * time.Millisecond; limit == 0 || d < limit {
+		return d, nil
+	}
+	return limit, nil
 }

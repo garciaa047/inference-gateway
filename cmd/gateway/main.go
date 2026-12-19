@@ -142,8 +142,13 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 	})
 	mux.Handle("GET /metrics", m.handler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if cfg.timeout > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), cfg.timeout)
+		timeout, err := requestTimeout(r, cfg.timeout)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if timeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
