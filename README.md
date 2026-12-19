@@ -32,7 +32,9 @@ go run ./cmd/worker -addr :9000
 The worker runs requests that queue up while the model is busy as one batch of up to
 `-max-batch` inputs (default 32; 1 turns batching off). `-max-wait` (default 0) lets a
 batch that is not full wait that long for more requests. `-threads` sets the ONNX Runtime
-threads per run. Batch size, model time and queue wait are on the worker's `/metrics`.
+threads per run. At most `-max-queue` requests (default 256) wait for the model; more
+get 503 with `Retry-After` at once. Batch size, model time, queue wait and turned-away
+requests are on the worker's `/metrics`.
 
 Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
 Every request except `/healthz` is forwarded to one of them:
@@ -45,13 +47,16 @@ curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 
 Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default, or
 `least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
-A backend that times out gets a 504, one that can't be reached a 502.
+A backend that times out gets a 504, one that can't be reached a 502. The time left is
+sent to the backend in an `X-Timeout-Ms` header, and the worker drops a request whose time
+ran out while it was queued. A client can send the same header to ask for a shorter timeout.
 The gateway probes each backend's `/healthz` every `-health-interval` (default `2s`, 0
 turns it off, `-health-timeout` default `1s`) and skips backends that fail; with none
 left it answers 503.
 After `-eject-after` 5xx responses in a row (default 5, 0 turns it off) a backend gets no
 requests for `-eject-time` (default `5s`). Each time it is ejected again before a
-successful request, the time doubles, up to `-eject-max-time` (default `1m`).
+successful request, the time doubles, up to `-eject-max-time` (default `1m`). A 503 with
+`Retry-After` means the backend is busy, so it does not count toward ejection.
 A request that gets a 502 or 503 is sent again to another backend, up to `-retries` times
 (default 1). Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
 means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
