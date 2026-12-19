@@ -10,7 +10,7 @@ import (
 
 func TestMetricsRecordBatches(t *testing.T) {
 	f := &fakeModel{gate: make(chan struct{})}
-	b := newBatcher(4, 0, f.run)
+	b := newBatcher(4, 0, 64, f.run)
 	b.metrics = newMetrics()
 
 	// Three queued requests (1, 2 and 3 inputs) make a batch of 3 and one of 3.

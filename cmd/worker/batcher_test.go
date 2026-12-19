@@ -52,7 +52,7 @@ func waitQueued(t *testing.T, b *batcher, n int) {
 
 func TestBatcherSingleRequest(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(8, 0, f.run)
+	b := newBatcher(8, 0, 64, f.run)
 	go b.loop()
 	defer close(b.jobs)
 
@@ -67,7 +67,7 @@ func TestBatcherSingleRequest(t *testing.T) {
 
 func TestBatcherCombinesQueuedRequests(t *testing.T) {
 	f := &fakeModel{gate: make(chan struct{})}
-	b := newBatcher(4, 0, f.run)
+	b := newBatcher(4, 0, 64, f.run)
 
 	// Queue six one-input requests and a three-input one before the loop
 	// starts, so the batches are fixed: 4, then 2 (the next one doesn't fit),
@@ -131,7 +131,7 @@ func TestBatcherCombinesQueuedRequests(t *testing.T) {
 
 func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(2, 0, f.run)
+	b := newBatcher(2, 0, 64, f.run)
 	go b.loop()
 	defer close(b.jobs)
 
@@ -149,7 +149,7 @@ func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
 
 func TestBatcherErrorReachesEveryRequest(t *testing.T) {
 	boom := errors.New("boom")
-	b := newBatcher(8, 0, func([][]int64) ([][]float32, error) { return nil, boom })
+	b := newBatcher(8, 0, 64, func([][]int64) ([][]float32, error) { return nil, boom })
 	go b.loop()
 	defer close(b.jobs)
 
@@ -157,7 +157,7 @@ func TestBatcherErrorReachesEveryRequest(t *testing.T) {
 		t.Fatalf("err %v, want boom", err)
 	}
 
-	short := newBatcher(8, 0, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
+	short := newBatcher(8, 0, 64, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
 	go short.loop()
 	defer close(short.jobs)
 	if _, err := short.embed(context.Background(), [][]int64{{1}, {2}}); err == nil {
@@ -189,7 +189,7 @@ func (c *fakeClock) after(d time.Duration) (<-chan time.Time, func()) {
 func TestBatcherWaitsForMoreRequests(t *testing.T) {
 	f := &fakeModel{}
 	clock := newFakeClock()
-	b := newBatcher(8, 5*time.Millisecond, f.run)
+	b := newBatcher(8, 5*time.Millisecond, 64, f.run)
 	b.after = clock.after
 	// Unbuffered, so a send returns only once the batcher has taken the job.
 	b.jobs = make(chan *job)
@@ -231,7 +231,7 @@ func TestBatcherWaitsForMoreRequests(t *testing.T) {
 func TestBatcherFullBatchDoesNotWait(t *testing.T) {
 	f := &fakeModel{}
 	clock := newFakeClock()
-	b := newBatcher(2, time.Hour, f.run)
+	b := newBatcher(2, time.Hour, 64, f.run)
 	b.after = clock.after
 	go b.loop()
 	defer close(b.jobs)
@@ -254,7 +254,7 @@ func TestBatcherFullBatchDoesNotWait(t *testing.T) {
 
 func TestBatcherNoWaitWhenMaxWaitIsZero(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(8, 0, f.run)
+	b := newBatcher(8, 0, 64, f.run)
 	b.after = func(time.Duration) (<-chan time.Time, func()) {
 		t.Error("timer started with max wait 0")
 		return nil, func() {}
@@ -269,7 +269,7 @@ func TestBatcherNoWaitWhenMaxWaitIsZero(t *testing.T) {
 
 func TestBatcherDropsExpiredJobs(t *testing.T) {
 	f := &fakeModel{}
-	b := newBatcher(8, 0, f.run)
+	b := newBatcher(8, 0, 64, f.run)
 	b.metrics = newMetrics()
 
 	// Queue a job whose caller already gave up ahead of a live one, before the
@@ -302,7 +302,7 @@ func TestBatcherDropsExpiredJobs(t *testing.T) {
 func TestEmbedReturnsWhenDeadlinePasses(t *testing.T) {
 	f := &fakeModel{gate: make(chan struct{})}
 	defer close(f.gate)
-	b := newBatcher(8, 0, f.run)
+	b := newBatcher(8, 0, 64, f.run)
 	go b.loop()
 	defer close(b.jobs)
 

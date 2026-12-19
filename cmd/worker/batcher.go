@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -29,6 +30,10 @@ type result struct {
 //
 // With maxWait above zero, a batch that is not full waits up to maxWait,
 // counted from when its first job was taken, for more jobs to arrive.
+//
+// The queue holds at most maxQueue jobs. When it is full, embed fails at once
+// with errQueueFull instead of waiting: a request that would only time out in
+// the queue is better answered now, so the client or gateway can go elsewhere.
 type batcher struct {
 	jobs     chan *job
 	maxBatch int
@@ -41,9 +46,12 @@ type batcher struct {
 	metrics *metrics
 }
 
-func newBatcher(maxBatch int, maxWait time.Duration, run func([][]int64) ([][]float32, error)) *batcher {
+// errQueueFull is returned by embed when the queue has no room.
+var errQueueFull = errors.New("queue full")
+
+func newBatcher(maxBatch int, maxWait time.Duration, maxQueue int, run func([][]int64) ([][]float32, error)) *batcher {
 	return &batcher{
-		jobs:     make(chan *job, 1024),
+		jobs:     make(chan *job, maxQueue),
 		maxBatch: maxBatch,
 		maxWait:  maxWait,
 		run:      run,
@@ -56,13 +64,17 @@ func startTimer(d time.Duration) (<-chan time.Time, func()) {
 	return t.C, func() { t.Stop() }
 }
 
-// embed queues inputs and waits for their vectors, or until ctx is done.
+// embed queues inputs and waits for their vectors, or until ctx is done. It
+// fails with errQueueFull when the queue has no room.
 func (b *batcher) embed(ctx context.Context, inputs [][]int64) ([][]float32, error) {
 	j := &job{ctx: ctx, inputs: inputs, queued: time.Now(), done: make(chan result, 1)}
 	select {
 	case b.jobs <- j:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	default:
+		if b.metrics != nil {
+			b.metrics.shed.Inc()
+		}
+		return nil, errQueueFull
 	}
 	select {
 	case r := <-j.done:

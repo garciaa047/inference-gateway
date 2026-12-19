@@ -16,6 +16,7 @@ type metrics struct {
 	batchTime prometheus.Histogram
 	queueWait prometheus.Histogram
 	expired   prometheus.Counter
+	shed      prometheus.Counter
 }
 
 func newMetrics() *metrics {
@@ -41,12 +42,17 @@ func newMetrics() *metrics {
 			Name: "worker_expired_requests_total",
 			Help: "Requests dropped from the queue because their deadline passed or the client gave up.",
 		}),
+		shed: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "worker_shed_requests_total",
+			Help: "Requests turned away with 503 because the queue was full.",
+		}),
 	}
 	m.registry.MustRegister(
 		m.batchSize,
 		m.batchTime,
 		m.queueWait,
 		m.expired,
+		m.shed,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

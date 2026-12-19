@@ -75,7 +75,7 @@ func TestEmbedMatchesReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.close()
-	b := newBatcher(32, 0, m.embed)
+	b := newBatcher(32, 0, 64, m.embed)
 	go b.loop()
 	defer close(b.jobs)
 	srv := httptest.NewServer((&worker{tok: tok, batcher: b}).mux())
@@ -127,7 +127,7 @@ func TestTimeoutHeader(t *testing.T) {
 	// The model never finishes while the test runs, so every request waits.
 	f := &fakeModel{gate: make(chan struct{})}
 	defer close(f.gate)
-	b := newBatcher(8, 0, f.run)
+	b := newBatcher(8, 0, 64, f.run)
 	go b.loop()
 	defer close(b.jobs)
 	srv := httptest.NewServer((&worker{tok: tok, batcher: b}).mux())

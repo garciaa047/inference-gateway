@@ -3,6 +3,7 @@
 // goroutine runs the model; requests that arrive while it is busy are queued
 // and run together as one batch, up to -max-batch inputs. With -max-wait, a
 // batch that is not full waits that long for more requests before it runs.
+// When -max-queue requests are already waiting, new ones get 503 at once.
 //
 // Download the model and runtime library first with go run ./cmd/fetchmodel.
 package main
@@ -92,6 +93,12 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		batch[i] = wk.tok.Encode(text, maxTokens)
 	}
 	vecs, err := wk.batcher.embed(ctx, batch)
+	if errors.Is(err, errQueueFull) {
+		// Tells the gateway this worker is busy, not broken: try another one.
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "worker busy, queue full", http.StatusServiceUnavailable)
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		http.Error(w, "deadline exceeded before the request could run", http.StatusGatewayTimeout)
 		return
@@ -154,12 +161,16 @@ func main() {
 	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
 	maxBatch := flag.Int("max-batch", 32, "most inputs run through the model at once (1 turns batching off)")
 	maxWait := flag.Duration("max-wait", 0, "how long a batch that is not full waits for more requests (0 runs at once)")
+	maxQueue := flag.Int("max-queue", 256, "requests that may wait for the model; more get 503")
 	register := flag.String("register", "", "gateway admin URL to register with and send heartbeats to (empty disables)")
 	advertise := flag.String("advertise", "", "URL the gateway should use to reach this worker (default: from -addr)")
 	beat := flag.Duration("heartbeat", 2*time.Second, "time between heartbeats")
 	flag.Parse()
 	if *maxBatch < 1 {
 		log.Fatal("-max-batch must be at least 1")
+	}
+	if *maxQueue < 1 {
+		log.Fatal("-max-queue must be at least 1")
 	}
 	if *maxWait < 0 {
 		log.Fatal("-max-wait must not be negative")
@@ -178,7 +189,7 @@ func main() {
 	}
 	defer m.close()
 
-	b := newBatcher(*maxBatch, *maxWait, m.embed)
+	b := newBatcher(*maxBatch, *maxWait, *maxQueue, m.embed)
 	b.metrics = newMetrics()
 	go b.loop()
 	wk := &worker{tok: tok, batcher: b}
@@ -194,7 +205,7 @@ func main() {
 	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s)", *addr, *dir, *threads, *maxBatch, *maxWait)
+	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s, max-queue=%d)", *addr, *dir, *threads, *maxBatch, *maxWait, *maxQueue)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
