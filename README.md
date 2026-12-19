@@ -17,6 +17,8 @@ go run ./cmd/fakeworker -addr :9001
 
 Workers answer after 20ms by default. `-delay` changes that, `-delay-dist lognormal`
 makes it vary, and `-slow-rate` and `-slow-factor` make some or all requests slower.
+To test failover, `-error-rate` answers that fraction of requests with 500, `-hang-rate`
+never answers that fraction, and `-crash-after` exits the worker after the given time.
 
 To serve real embeddings from all-MiniLM-L6-v2 instead, download the model and the ONNX
 Runtime library into `models/` once, then start the worker in its place. It needs cgo
@@ -87,6 +89,16 @@ request. Plot one or more CSV files (needs Python with matplotlib):
 go run ./cmd/loadgen -rate 100 -ramp-to 1000 -duration 60s -arrival poisson -csv run.csv
 python scripts/plot.py -o run.png run.csv
 ```
+
+To see failover under load, `scripts/chaos.sh` (bash) runs fake workers on ports 9001 and
+up and keeps killing one and restarting it. Start the gateway on the backend list it
+prints and run loadgen against it. Options are listed at the top of the script:
+
+```
+scripts/chaos.sh -n 3 -e 8 -d 4 -t 60
+```
+
+Retries show up on the gateway's `/metrics` as `gateway_retries_total`.
 
 Run the tests with `go test ./...`.
 
