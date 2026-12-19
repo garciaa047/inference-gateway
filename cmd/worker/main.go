@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/garciaa047/inference-gateway/internal/heartbeat"
@@ -33,6 +35,15 @@ const (
 	maxTextBytes = 8 << 10
 	maxBodyBytes = 1 << 20
 )
+
+// timeoutHeader is how the gateway says how long a request has left, in
+// milliseconds. The worker drops a request whose time ran out while it was
+// queued instead of running the model for a caller that has given up.
+const timeoutHeader = "X-Timeout-Ms"
+
+// statusClientClosed is written when the caller went away before the answer was
+// ready; nobody reads it, but it keeps such requests apart from successes.
+const statusClientClosed = 499
 
 type embedRequest struct {
 	Inputs []string `json:"inputs"`
@@ -64,11 +75,31 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
+	if v := r.Header.Get(timeoutHeader); v != "" {
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || ms <= 0 {
+			http.Error(w, timeoutHeader+" must be a positive number of milliseconds", http.StatusBadRequest)
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(min(ms, int64(time.Hour/time.Millisecond)))*time.Millisecond)
+		defer cancel()
+	}
+
 	batch := make([][]int64, len(req.Inputs))
 	for i, text := range req.Inputs {
 		batch[i] = wk.tok.Encode(text, maxTokens)
 	}
-	vecs, err := wk.batcher.embed(batch)
+	vecs, err := wk.batcher.embed(ctx, batch)
+	if errors.Is(err, context.DeadlineExceeded) {
+		http.Error(w, "deadline exceeded before the request could run", http.StatusGatewayTimeout)
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		w.WriteHeader(statusClientClosed)
+		return
+	}
 	if err != nil {
 		log.Printf("embed: %v", err)
 		http.Error(w, "model error", http.StatusInternalServerError)

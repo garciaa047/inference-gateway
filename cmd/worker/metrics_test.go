@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +20,7 @@ func TestMetricsRecordBatches(t *testing.T) {
 		for k := range in {
 			in[k] = []int64{1}
 		}
-		go func() { _, err := b.embed(in); errs <- err }()
+		go func() { _, err := b.embed(context.Background(), in); errs <- err }()
 		waitQueued(t, b, i+1)
 	}
 	go b.loop()

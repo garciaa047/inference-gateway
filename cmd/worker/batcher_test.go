@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -52,7 +53,7 @@ func TestBatcherSingleRequest(t *testing.T) {
 	go b.loop()
 	defer close(b.jobs)
 
-	vecs, err := b.embed([][]int64{{7}, {8}})
+	vecs, err := b.embed(context.Background(), [][]int64{{7}, {8}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestBatcherCombinesQueuedRequests(t *testing.T) {
 		for i := range in {
 			in[i] = []int64{id*10 + int64(i)}
 		}
-		vecs, err := b.embed(in)
+		vecs, err := b.embed(context.Background(), in)
 		results <- res{id, vecs, err}
 	}
 	for id := int64(1); id <= 6; id++ {
@@ -131,7 +132,7 @@ func TestBatcherOversizedRequestRunsAlone(t *testing.T) {
 	go b.loop()
 	defer close(b.jobs)
 
-	vecs, err := b.embed([][]int64{{1}, {2}, {3}})
+	vecs, err := b.embed(context.Background(), [][]int64{{1}, {2}, {3}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,14 +150,14 @@ func TestBatcherErrorReachesEveryRequest(t *testing.T) {
 	go b.loop()
 	defer close(b.jobs)
 
-	if _, err := b.embed([][]int64{{1}}); !errors.Is(err, boom) {
+	if _, err := b.embed(context.Background(), [][]int64{{1}}); !errors.Is(err, boom) {
 		t.Fatalf("err %v, want boom", err)
 	}
 
 	short := newBatcher(8, 0, func([][]int64) ([][]float32, error) { return [][]float32{{1}}, nil })
 	go short.loop()
 	defer close(short.jobs)
-	if _, err := short.embed([][]int64{{1}, {2}}); err == nil {
+	if _, err := short.embed(context.Background(), [][]int64{{1}, {2}}); err == nil {
 		t.Fatal("want an error when the model returns too few vectors")
 	}
 }
@@ -192,13 +193,13 @@ func TestBatcherWaitsForMoreRequests(t *testing.T) {
 	go b.loop()
 	defer close(b.jobs)
 
-	first := &job{inputs: [][]int64{{1}}, done: make(chan result, 1)}
+	first := &job{ctx: context.Background(), inputs: [][]int64{{1}}, done: make(chan result, 1)}
 	b.jobs <- first
 	if d := <-clock.started; d != 5*time.Millisecond {
 		t.Fatalf("waited %v, want 5ms", d)
 	}
 	// The batcher is now waiting with one job; a second one joins it.
-	second := &job{inputs: [][]int64{{2}, {3}}, done: make(chan result, 1)}
+	second := &job{ctx: context.Background(), inputs: [][]int64{{2}, {3}}, done: make(chan result, 1)}
 	b.jobs <- second
 	if got := f.sizes(); len(got) != 0 {
 		t.Fatalf("batch ran before the wait ended: %v", got)
@@ -233,9 +234,9 @@ func TestBatcherFullBatchDoesNotWait(t *testing.T) {
 	defer close(b.jobs)
 
 	results := make(chan error, 2)
-	go func() { _, err := b.embed([][]int64{{1}}); results <- err }()
+	go func() { _, err := b.embed(context.Background(), [][]int64{{1}}); results <- err }()
 	<-clock.started
-	go func() { _, err := b.embed([][]int64{{2}}); results <- err }()
+	go func() { _, err := b.embed(context.Background(), [][]int64{{2}}); results <- err }()
 
 	// The second request fills the batch, so it runs without the timer firing.
 	for range 2 {
@@ -258,7 +259,7 @@ func TestBatcherNoWaitWhenMaxWaitIsZero(t *testing.T) {
 	go b.loop()
 	defer close(b.jobs)
 
-	if _, err := b.embed([][]int64{{1}}); err != nil {
+	if _, err := b.embed(context.Background(), [][]int64{{1}}); err != nil {
 		t.Fatal(err)
 	}
 }

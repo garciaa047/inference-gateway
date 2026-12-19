@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
 
 // job is one request's token sequences waiting for the model.
 type job struct {
+	ctx    context.Context // done when the caller gave up or its deadline passed
 	inputs [][]int64
 	queued time.Time
 	done   chan result // buffered, so the batcher never blocks on a gone caller
@@ -21,7 +23,9 @@ type result struct {
 // owns the model: it takes the oldest waiting job, adds whatever other jobs
 // are already queued while the batch stays within maxBatch sequences, and
 // runs them as one batch. A job is never split, so a request larger than
-// maxBatch runs on its own.
+// maxBatch runs on its own. A job whose context is already done when it is
+// taken off the queue is dropped without running: its caller has given up, so
+// the model's time is better spent on the requests behind it.
 //
 // With maxWait above zero, a batch that is not full waits up to maxWait,
 // counted from when its first job was taken, for more jobs to arrive.
@@ -52,12 +56,33 @@ func startTimer(d time.Duration) (<-chan time.Time, func()) {
 	return t.C, func() { t.Stop() }
 }
 
-// embed queues inputs and waits for their vectors.
-func (b *batcher) embed(inputs [][]int64) ([][]float32, error) {
-	j := &job{inputs: inputs, queued: time.Now(), done: make(chan result, 1)}
-	b.jobs <- j
-	r := <-j.done
-	return r.vecs, r.err
+// embed queues inputs and waits for their vectors, or until ctx is done.
+func (b *batcher) embed(ctx context.Context, inputs [][]int64) ([][]float32, error) {
+	j := &job{ctx: ctx, inputs: inputs, queued: time.Now(), done: make(chan result, 1)}
+	select {
+	case b.jobs <- j:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case r := <-j.done:
+		return r.vecs, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// expired reports whether j's caller has given up, and if so drops j.
+func (b *batcher) expired(j *job) bool {
+	err := j.ctx.Err()
+	if err == nil {
+		return false
+	}
+	j.done <- result{err: err}
+	if b.metrics != nil {
+		b.metrics.expired.Inc()
+	}
+	return true
 }
 
 // loop serves batches until the jobs channel is closed.
@@ -68,6 +93,9 @@ func (b *batcher) loop() {
 			j, ok := <-b.jobs
 			if !ok {
 				return
+			}
+			if b.expired(j) {
+				continue
 			}
 			next = j
 		}
@@ -97,6 +125,9 @@ func (b *batcher) loop() {
 			}
 			if !ok {
 				break fill
+			}
+			if b.expired(j) {
+				continue
 			}
 			if size+len(j.inputs) > b.maxBatch {
 				next = j
