@@ -4,24 +4,27 @@
 # and run loadgen against it while this runs.
 #
 # usage: scripts/chaos.sh [-n workers] [-p first-port] [-e kill-every] [-d downtime]
-#                         [-t duration] [-- fakeworker flags]
+#                         [-t duration] [-s seed] [-- fakeworker flags]
 # Times are in seconds. Every kill-every seconds one random running worker is
-# killed (SIGKILL) and started again downtime seconds later.
+# killed (SIGKILL) and started again downtime seconds later. The same seed picks
+# the same workers, so runs with different gateway settings can be compared.
 set -euo pipefail
 
-n=3 port=9001 every=10 down=5 duration=60
-while getopts "n:p:e:d:t:" opt; do
+n=3 port=9001 every=10 down=5 duration=60 seed=
+while getopts "n:p:e:d:t:s:" opt; do
 	case $opt in
 	n) n=$OPTARG ;;
 	p) port=$OPTARG ;;
 	e) every=$OPTARG ;;
 	d) down=$OPTARG ;;
 	t) duration=$OPTARG ;;
-	*) sed -n '6,9p' "$0" >&2; exit 2 ;;
+	s) seed=$OPTARG ;;
+	*) sed -n '6,10p' "$0" >&2; exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
 worker_flags=("$@")
+[ -n "$seed" ] && RANDOM=$seed
 
 cd "$(dirname "$0")/.."
 bin=bin/fakeworker$(go env GOEXE)
