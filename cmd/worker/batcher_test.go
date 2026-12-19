@@ -312,3 +312,28 @@ func TestEmbedReturnsWhenDeadlinePasses(t *testing.T) {
 		t.Fatalf("err %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestBatcherShedsWhenQueueFull(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(8, 0, 1, f.run)
+	b.metrics = newMetrics()
+
+	// The loop is not running, so the first request fills the one-slot queue.
+	first := make(chan error, 1)
+	go func() { _, err := b.embed(context.Background(), [][]int64{{1}}); first <- err }()
+	waitQueued(t, b, 1)
+	if _, err := b.embed(context.Background(), [][]int64{{2}}); !errors.Is(err, errQueueFull) {
+		t.Fatalf("err %v, want errQueueFull", err)
+	}
+
+	go b.loop()
+	defer close(b.jobs)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	b.metrics.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := "worker_shed_requests_total 1\n"; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("metrics are missing %q", want)
+	}
+}

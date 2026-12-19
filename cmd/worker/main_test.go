@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -152,5 +153,39 @@ func TestTimeoutHeader(t *testing.T) {
 		if resp.StatusCode != c.want {
 			t.Errorf("header %q: status %d, want %d", c.header, resp.StatusCode, c.want)
 		}
+	}
+}
+
+func TestQueueFullGives503(t *testing.T) {
+	tok, err := wordpiece.Read(strings.NewReader("[PAD]\n[UNK]\n[CLS]\n[SEP]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeModel{}
+	b := newBatcher(8, 0, 1, f.run)
+	srv := httptest.NewServer((&worker{tok: tok, batcher: b}).mux())
+	defer srv.Close()
+
+	// With the loop not running yet, one queued request fills the queue.
+	done := make(chan error, 1)
+	go func() { _, err := b.embed(context.Background(), [][]int64{{1}}); done <- err }()
+	waitQueued(t, b, 1)
+
+	resp, err := http.Post(srv.URL+"/embed", "application/json", strings.NewReader(`{"inputs": ["hi"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("status %d, want 503", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After %q, want \"1\"", got)
+	}
+
+	go b.loop()
+	defer close(b.jobs)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
