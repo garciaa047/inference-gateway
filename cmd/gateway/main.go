@@ -112,6 +112,11 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = transport
 		p.ErrorHandler = proxyError(u)
+		direct := p.Director
+		p.Director = func(r *http.Request) {
+			direct(r)
+			setTimeoutHeader(r)
+		}
 		b := &balancer.Backend{URL: u}
 		var h http.Handler = p
 		if cfg.eject.threshold > 0 {
