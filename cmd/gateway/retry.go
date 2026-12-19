@@ -72,6 +72,13 @@ func (b *retryBudget) spend() bool {
 	return true
 }
 
+// refund gives back a retry that was taken but could not be sent.
+func (b *retryBudget) refund() {
+	b.mu.Lock()
+	b.tokens = min(b.tokens+1, retryReserve)
+	b.mu.Unlock()
+}
+
 // retryable reports whether a response may be retried on another backend: 502
 // (backend unreachable or broken response) and 503 (backend unavailable).
 // Embedding requests are idempotent, so sending one twice is safe. A 504 is
@@ -182,6 +189,9 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 		}
 		b := bal.Pick(tried...)
 		if b == nil {
+			if last != nil && cfg.budget != nil {
+				cfg.budget.refund() // no backend left to retry on, so nothing was spent
+			}
 			break
 		}
 		if last != nil {

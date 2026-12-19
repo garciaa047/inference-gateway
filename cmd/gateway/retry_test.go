@@ -173,3 +173,25 @@ func TestRetriesStopWhenBudgetSpent(t *testing.T) {
 	wantMetric(t, body, `gateway_retries_total{result="sent"} 5`)
 	wantMetric(t, body, `gateway_retries_total{result="budget_exhausted"} 15`)
 }
+
+func TestRetryBudgetRefundedWithNoBackendLeft(t *testing.T) {
+	busy := func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }
+	a, _ := countingServer(t, busy)
+	budget := newRetryBudget(0.1)
+	mux, _, err := newMux([]*url.URL{a}, config{
+		policy: "round-robin",
+		retry:  retryConfig{max: 1, budget: budget},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// With one backend no retry can be sent, so the budget stays full.
+	for i := 0; i < 20; i++ {
+		post(mux, "{}")
+	}
+	if budget.tokens != retryReserve {
+		t.Errorf("budget at %v after 20 requests to one backend, want %d", budget.tokens, retryReserve)
+	}
+	wantMetric(t, scrape(t, mux), `gateway_retries_total{result="budget_exhausted"} 0`)
+}
