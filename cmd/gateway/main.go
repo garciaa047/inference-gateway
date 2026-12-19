@@ -121,6 +121,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		return b
 	}
 	set := newMembers(build, cfg.health)
+	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
 	bal, err := balancer.New(cfg.policy, set.pool)
 	if err != nil {
 		return nil, nil, err
@@ -179,6 +180,7 @@ func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required without -admin-addr)")
 	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
+	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
@@ -226,6 +228,10 @@ func main() {
 	}
 
 	if *adminAddr != "" {
+		if *heartbeatTTL <= 0 {
+			fatal("-heartbeat-ttl must be > 0")
+		}
+		go set.expireEvery(context.Background(), *heartbeatTTL)
 		admin := &http.Server{
 			Addr:              *adminAddr,
 			Handler:           set.adminMux(),

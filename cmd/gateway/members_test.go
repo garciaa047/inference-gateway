@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func register(t *testing.T, set *members, body string) int {
@@ -63,5 +65,44 @@ func TestRegisterRejectsBadRequests(t *testing.T) {
 	}
 	if got := len(set.pool.Backends()); got != 0 {
 		t.Errorf("pool has %d backends after bad requests, want 0", got)
+	}
+}
+
+func TestSilentBackendsExpire(t *testing.T) {
+	static, _ := url.Parse("http://127.0.0.1:1")
+	mux, set, err := newMux([]*url.URL{static}, config{policy: "round-robin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	set.now = func() time.Time { return now }
+
+	register(t, set, `{"url":"http://127.0.0.1:2"}`)
+	register(t, set, `{"url":"http://127.0.0.1:3"}`)
+	post(mux, "{}") // gives the backends metric series
+	post(mux, "{}")
+	post(mux, "{}")
+
+	now = now.Add(4 * time.Second)
+	register(t, set, `{"url":"http://127.0.0.1:3"}`) // heartbeat
+	now = now.Add(4 * time.Second)
+	set.expire(6 * time.Second)
+
+	var got []string
+	for _, b := range set.pool.Backends() {
+		got = append(got, b.URL.String())
+	}
+	want := []string{"http://127.0.0.1:1", "http://127.0.0.1:3"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("backends after expiry = %v, want %v", got, want)
+	}
+	if body := scrape(t, mux); strings.Contains(body, "127.0.0.1:2") {
+		t.Error("metrics still list the expired backend")
+	}
+
+	// It comes back when it registers again.
+	register(t, set, `{"url":"http://127.0.0.1:2"}`)
+	if n := len(set.pool.Backends()); n != 3 {
+		t.Errorf("%d backends after re-registering, want 3", n)
 	}
 }

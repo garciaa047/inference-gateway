@@ -17,6 +17,7 @@ import (
 type members struct {
 	pool   *balancer.Pool
 	build  func(u *url.URL) *balancer.Backend
+	drop   func(u *url.URL) // called after a backend is removed; may be nil
 	health healthConfig
 	now    func() time.Time
 
@@ -65,6 +66,41 @@ func (m *members) add(u *url.URL, static bool) bool {
 		go checkHealth(ctx, m.health.client, mb.backend, m.health.interval)
 	}
 	return true
+}
+
+// expire removes the registered backends not heard from for longer than ttl.
+// Backends from -backend never expire.
+func (m *members) expire(ttl time.Duration) {
+	cutoff := m.now().Add(-ttl)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, mb := range m.byURL {
+		if mb.static || !mb.lastSeen.Before(cutoff) {
+			continue
+		}
+		delete(m.byURL, key)
+		m.pool.Remove(mb.backend)
+		mb.stop()
+		if m.drop != nil {
+			m.drop(mb.backend.URL)
+		}
+		slog.Warn("backend expired, no heartbeat", "backend", mb.backend.URL.Redacted(), "last_seen", mb.lastSeen)
+	}
+}
+
+// expireEvery runs expire until ctx ends, checking a few times per ttl so a
+// silent backend is gone soon after its ttl runs out.
+func (m *members) expireEvery(ctx context.Context, ttl time.Duration) {
+	t := time.NewTicker(ttl / 4)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.expire(ttl)
+		}
+	}
 }
 
 type registerRequest struct {

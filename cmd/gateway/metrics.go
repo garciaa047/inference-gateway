@@ -60,6 +60,14 @@ func (m *metrics) handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
 
+// forget deletes the series of a backend that left the pool.
+func (m *metrics) forget(backend string) {
+	labels := prometheus.Labels{"backend": backend}
+	m.requests.DeletePartialMatch(labels)
+	m.duration.DeletePartialMatch(labels)
+	m.inflight.DeletePartialMatch(labels)
+}
+
 // instrument records every request that next serves under the given backend label.
 func (m *metrics) instrument(backend string, next http.Handler) http.Handler {
 	duration := m.duration.WithLabelValues(backend)
