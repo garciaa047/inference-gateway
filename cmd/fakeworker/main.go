@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -90,6 +91,7 @@ func main() {
 	slowFactor := flag.Float64("slow-factor", 10, "how many times longer a slow request takes")
 	errorRate := flag.Float64("error-rate", 0, "fraction of requests answered with 500")
 	hangRate := flag.Float64("hang-rate", 0, "fraction of requests that never get an answer (held until the client gives up)")
+	crashAfter := flag.Duration("crash-after", 0, "exit with an error this long after starting, like a crashed worker (0 = never)")
 	flag.Parse()
 
 	lat := latency{
@@ -113,6 +115,13 @@ func main() {
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	if *crashAfter > 0 {
+		time.AfterFunc(*crashAfter, func() {
+			log.Printf("crashing after %s (-crash-after)", *crashAfter)
+			os.Exit(1)
+		})
 	}
 
 	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s, slow-rate=%g, error-rate=%g, hang-rate=%g)",
