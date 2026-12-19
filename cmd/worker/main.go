@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/garciaa047/inference-gateway/internal/heartbeat"
 	"github.com/garciaa047/inference-gateway/internal/wordpiece"
 )
 
@@ -122,6 +123,9 @@ func main() {
 	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
 	maxBatch := flag.Int("max-batch", 32, "most inputs run through the model at once (1 turns batching off)")
 	maxWait := flag.Duration("max-wait", 0, "how long a batch that is not full waits for more requests (0 runs at once)")
+	register := flag.String("register", "", "gateway admin URL to register with and send heartbeats to (empty disables)")
+	advertise := flag.String("advertise", "", "URL the gateway should use to reach this worker (default: from -addr)")
+	beat := flag.Duration("heartbeat", 2*time.Second, "time between heartbeats")
 	flag.Parse()
 	if *maxBatch < 1 {
 		log.Fatal("-max-batch must be at least 1")
@@ -153,6 +157,11 @@ func main() {
 		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+	// Registered only once the model is loaded, so the gateway never routes to a
+	// worker that can't answer yet.
+	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
+		log.Fatal(err)
 	}
 	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s)", *addr, *dir, *threads, *maxBatch, *maxWait)
 	if err := srv.ListenAndServe(); err != nil {

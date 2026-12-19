@@ -63,6 +63,27 @@ func send(ctx context.Context, client *http.Client, endpoint string, body []byte
 	return nil
 }
 
+// Start checks the flags a worker was given and, when admin is set, starts
+// sending heartbeats in the background. self may be empty; it is then derived
+// from the worker's listen address.
+func Start(admin, self, listenAddr string, interval time.Duration) error {
+	if admin == "" {
+		return nil
+	}
+	u, err := url.Parse(admin)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid gateway admin URL %q: want a URL like http://localhost:8090", admin)
+	}
+	if interval <= 0 {
+		return fmt.Errorf("heartbeat interval must be > 0")
+	}
+	if self == "" {
+		self = SelfURL(listenAddr)
+	}
+	go Run(context.Background(), &http.Client{Timeout: time.Second}, u, self, interval)
+	return nil
+}
+
 // SelfURL returns the URL the gateway should use to reach a worker listening on
 // addr: addr itself when it names a host, otherwise localhost.
 func SelfURL(addr string) string {

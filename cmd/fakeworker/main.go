@@ -4,14 +4,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"flag"
 	"hash/fnv"
 	"log"
 	"math/rand"
 	"net/http"
-	"net/url"
 	"os"
 	"time"
 
@@ -124,20 +122,8 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	if *register != "" {
-		admin, err := url.Parse(*register)
-		if err != nil || admin.Scheme == "" || admin.Host == "" {
-			log.Fatalf("invalid -register %q: want a URL like http://localhost:8090", *register)
-		}
-		if *beat <= 0 {
-			log.Fatal("-heartbeat must be > 0")
-		}
-		self := *advertise
-		if self == "" {
-			self = heartbeat.SelfURL(*addr)
-		}
-		client := &http.Client{Timeout: time.Second}
-		go heartbeat.Run(context.Background(), client, admin, self, *beat)
+	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
+		log.Fatal(err)
 	}
 
 	if *crashAfter > 0 {
