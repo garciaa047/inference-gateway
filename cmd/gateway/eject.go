@@ -85,6 +85,17 @@ func (e *ejector) wrap(next http.Handler) http.Handler {
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
+		if shedding(rec.status, rec.Header()) {
+			return // busy, not broken: neither a failure nor a success
+		}
 		e.record(rec.status)
 	})
+}
+
+// shedding reports whether a response is a backend turning a request away
+// because it is overloaded: 503 with Retry-After. The backend works, so such
+// responses don't count toward ejection; ejecting it would push its load onto
+// the others and make them shed too. The request is still retried elsewhere.
+func shedding(status int, h http.Header) bool {
+	return status == http.StatusServiceUnavailable && h.Get("Retry-After") != ""
 }

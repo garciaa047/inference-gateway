@@ -139,3 +139,70 @@ func TestSuccessAfterReadmissionResetsBackoff(t *testing.T) {
 		t.Fatalf("ejection after a success lasted %v, want the base 1s", d)
 	}
 }
+
+func TestSheddingBackendNotEjected(t *testing.T) {
+	var busyHits atomic.Int32
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		busyHits.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer busy.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer good.Close()
+
+	bu, _ := url.Parse(busy.URL)
+	gu, _ := url.Parse(good.URL)
+	mux, _, err := newMux([]*url.URL{bu, gu}, config{policy: "round-robin", eject: ejectConfig{threshold: 2, duration: time.Hour}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 10; i++ {
+		mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/embed", nil))
+	}
+	if n := busyHits.Load(); n != 5 {
+		t.Fatalf("shedding backend got %d requests, want 5 (not ejected)", n)
+	}
+}
+
+func TestSheddingWithRetryReachesAnotherBackend(t *testing.T) {
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer busy.Close()
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer good.Close()
+
+	bu, _ := url.Parse(busy.URL)
+	gu, _ := url.Parse(good.URL)
+	mux, _, err := newMux([]*url.URL{bu, gu}, config{
+		policy: "round-robin",
+		eject:  ejectConfig{threshold: 2, duration: time.Hour},
+		retry:  retryConfig{max: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status %d, want 200 after a retry", i, rec.Code)
+		}
+	}
+}
+
+func TestShedding(t *testing.T) {
+	with := http.Header{"Retry-After": {"1"}}
+	if !shedding(503, with) {
+		t.Error("503 with Retry-After should count as shedding")
+	}
+	if shedding(503, http.Header{}) {
+		t.Error("503 without Retry-After should count as a failure")
+	}
+	if shedding(502, with) {
+		t.Error("502 should count as a failure")
+	}
+}
