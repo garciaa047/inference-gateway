@@ -107,11 +107,11 @@ func TestCheckHealthLoop(t *testing.T) {
 }
 
 func TestGatewayAnswers503WhenAllBackendsDown(t *testing.T) {
-	mux, backends, err := newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, config{policy: "least-conn"})
+	mux, set, err := newMux([]*url.URL{{Scheme: "http", Host: "127.0.0.1:1"}}, config{policy: "least-conn"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	backends[0].SetHealthy(false)
+	set.pool.Backends()[0].SetHealthy(false)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/embed", nil))

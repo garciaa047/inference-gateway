@@ -95,10 +95,12 @@ type config struct {
 	timeout time.Duration // upstream timeout per request, 0 for none
 	eject   ejectConfig
 	retry   retryConfig
+	health  healthConfig
 }
 
-// newMux builds the gateway handler and returns it with its backends.
-func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, error) {
+// newMux builds the gateway handler and the backend set, starting with the
+// static backends in urls.
+func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
@@ -106,8 +108,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, e
 	m := newMetrics()
 	retry := cfg.retry
 	retry.retries = m.retries
-	var backends []*balancer.Backend
-	for _, u := range urls {
+	build := func(u *url.URL) *balancer.Backend {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = transport
 		p.ErrorHandler = proxyError(u)
@@ -117,11 +118,15 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, e
 			h = newEjector(b, cfg.eject).wrap(h)
 		}
 		b.Handler = m.instrument(u.Redacted(), h)
-		backends = append(backends, b)
+		return b
 	}
-	bal, err := balancer.New(cfg.policy, balancer.NewPool(backends...))
+	set := newMembers(build, cfg.health)
+	bal, err := balancer.New(cfg.policy, set.pool)
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, u := range urls {
+		set.add(u, true)
 	}
 
 	mux := http.NewServeMux()
@@ -138,7 +143,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, e
 		}
 		forward(w, r, bal, retry)
 	})
-	return mux, backends, nil
+	return mux, set, nil
 }
 
 // parseBackends parses a comma-separated list of backend URLs.
@@ -149,9 +154,9 @@ func parseBackends(s string) ([]*url.URL, error) {
 		if part == "" {
 			continue
 		}
-		u, err := url.Parse(part)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, fmt.Errorf("invalid backend %q: want a URL like http://localhost:9000", part)
+		u, err := parseBackend(part)
+		if err != nil {
+			return nil, err
 		}
 		urls = append(urls, u)
 	}
@@ -161,9 +166,19 @@ func parseBackends(s string) ([]*url.URL, error) {
 	return urls, nil
 }
 
+// parseBackend parses one backend URL.
+func parseBackend(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("invalid backend %q: want a URL like http://localhost:9000", s)
+	}
+	return u, nil
+}
+
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
-	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required)")
+	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required without -admin-addr)")
+	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
@@ -178,8 +193,8 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
 
-	if *backendFlag == "" {
-		fatal("-backend is required")
+	if *backendFlag == "" && *adminAddr == "" {
+		fatal("-backend is required unless workers register through -admin-addr")
 	}
 	if *retries < 0 || *retryBudgetRatio < 0 {
 		fatal("-retries and -retry-budget must be >= 0")
@@ -191,25 +206,37 @@ func main() {
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
 	}
-	backends, err := parseBackends(*backendFlag)
-	if err != nil {
-		fatal(err.Error())
+	var backends []*url.URL
+	if *backendFlag != "" {
+		var err error
+		if backends, err = parseBackends(*backendFlag); err != nil {
+			fatal(err.Error())
+		}
 	}
 
-	mux, pool, err := newMux(backends, config{
+	mux, set, err := newMux(backends, config{
 		policy:  *policy,
 		timeout: *timeout,
 		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax},
 		retry:   retry,
+		health:  healthConfig{interval: *healthInterval, client: &http.Client{Timeout: *healthTimeout}},
 	})
 	if err != nil {
 		fatal(err.Error())
 	}
-	if *healthInterval > 0 {
-		client := &http.Client{Timeout: *healthTimeout}
-		for _, b := range pool {
-			go checkHealth(context.Background(), client, b, *healthInterval)
+
+	if *adminAddr != "" {
+		admin := &http.Server{
+			Addr:              *adminAddr,
+			Handler:           set.adminMux(),
+			ReadHeaderTimeout: 5 * time.Second,
 		}
+		go func() {
+			slog.Info("admin listening", "addr", *adminAddr)
+			if err := admin.ListenAndServe(); err != nil {
+				fatal(err.Error())
+			}
+		}()
 	}
 
 	srv := &http.Server{
