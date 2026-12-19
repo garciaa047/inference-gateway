@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -261,5 +264,51 @@ func TestBatcherNoWaitWhenMaxWaitIsZero(t *testing.T) {
 
 	if _, err := b.embed(context.Background(), [][]int64{{1}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBatcherDropsExpiredJobs(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(8, 0, f.run)
+	b.metrics = newMetrics()
+
+	// Queue a job whose caller already gave up ahead of a live one, before the
+	// loop starts, so both are waiting when the batcher looks.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired := &job{ctx: gone, inputs: [][]int64{{1}}, done: make(chan result, 1)}
+	live := &job{ctx: context.Background(), inputs: [][]int64{{2}}, done: make(chan result, 1)}
+	b.jobs <- expired
+	b.jobs <- live
+	go b.loop()
+	defer close(b.jobs)
+
+	if r := <-expired.done; !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("expired job: err %v, want context.Canceled", r.err)
+	}
+	if r := <-live.done; r.err != nil || len(r.vecs) != 1 || r.vecs[0][0] != 2 {
+		t.Fatalf("live job: got %v, %v", r.vecs, r.err)
+	}
+	if got := f.sizes(); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("batch sizes %v, want [1]", got)
+	}
+	rec := httptest.NewRecorder()
+	b.metrics.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := "worker_expired_requests_total 1\n"; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("metrics are missing %q", want)
+	}
+}
+
+func TestEmbedReturnsWhenDeadlinePasses(t *testing.T) {
+	f := &fakeModel{gate: make(chan struct{})}
+	defer close(f.gate)
+	b := newBatcher(8, 0, f.run)
+	go b.loop()
+	defer close(b.jobs)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := b.embed(ctx, [][]int64{{1}}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v, want context.DeadlineExceeded", err)
 	}
 }

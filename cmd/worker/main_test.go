@@ -118,3 +118,39 @@ func TestEmbedMatchesReference(t *testing.T) {
 		}
 	}
 }
+
+func TestTimeoutHeader(t *testing.T) {
+	tok, err := wordpiece.Read(strings.NewReader("[PAD]\n[UNK]\n[CLS]\n[SEP]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The model never finishes while the test runs, so every request waits.
+	f := &fakeModel{gate: make(chan struct{})}
+	defer close(f.gate)
+	b := newBatcher(8, 0, f.run)
+	go b.loop()
+	defer close(b.jobs)
+	srv := httptest.NewServer((&worker{tok: tok, batcher: b}).mux())
+	defer srv.Close()
+
+	cases := []struct {
+		header string
+		want   int
+	}{
+		{"50", http.StatusGatewayTimeout},
+		{"0", http.StatusBadRequest},
+		{"soon", http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/embed", strings.NewReader(`{"inputs": ["hi"]}`))
+		req.Header.Set(timeoutHeader, c.header)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("header %q: status %d, want %d", c.header, resp.StatusCode, c.want)
+		}
+	}
+}
