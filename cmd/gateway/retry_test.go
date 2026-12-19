@@ -33,7 +33,7 @@ func deadURL(t *testing.T) *url.URL {
 
 func retryMux(t *testing.T, urls []*url.URL, retries int) *http.ServeMux {
 	t.Helper()
-	mux, _, err := newMux(urls, "round-robin", 0, ejectConfig{}, retryConfig{max: retries})
+	mux, _, err := newMux(urls, config{policy: "round-robin", retry: retryConfig{max: retries}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +155,10 @@ func TestRetriesStopWhenBudgetSpent(t *testing.T) {
 	a, na := countingServer(t, busy)
 	b, nb := countingServer(t, busy)
 	// An empty budget at 0.25 earns one retry every 4 requests.
-	mux, _, err := newMux([]*url.URL{a, b}, "round-robin", 0, ejectConfig{},
-		retryConfig{max: 1, budget: &retryBudget{ratio: 0.25}})
+	mux, _, err := newMux([]*url.URL{a, b}, config{
+		policy: "round-robin",
+		retry:  retryConfig{max: 1, budget: &retryBudget{ratio: 0.25}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

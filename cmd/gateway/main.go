@@ -89,14 +89,22 @@ func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 // local ports and requests failed with 502.
 const maxIdlePerBackend = 1024
 
-// newMux builds the gateway handler and returns it with its backends. A timeout of
-// zero means no upstream timeout.
-func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectConfig, retry retryConfig) (*http.ServeMux, []*balancer.Backend, error) {
+// config holds the settings for how the gateway forwards requests.
+type config struct {
+	policy  string        // balancing policy name
+	timeout time.Duration // upstream timeout per request, 0 for none
+	eject   ejectConfig
+	retry   retryConfig
+}
+
+// newMux builds the gateway handler and returns it with its backends.
+func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
 
 	m := newMetrics()
+	retry := cfg.retry
 	retry.retries = m.retries
 	var backends []*balancer.Backend
 	for _, u := range urls {
@@ -105,13 +113,13 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectCo
 		p.ErrorHandler = proxyError(u)
 		b := &balancer.Backend{URL: u}
 		var h http.Handler = p
-		if eject.threshold > 0 {
-			h = newEjector(b, eject).wrap(h)
+		if cfg.eject.threshold > 0 {
+			h = newEjector(b, cfg.eject).wrap(h)
 		}
 		b.Handler = m.instrument(u.Redacted(), h)
 		backends = append(backends, b)
 	}
-	bal, err := balancer.New(policy, backends)
+	bal, err := balancer.New(cfg.policy, backends)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,8 +131,8 @@ func newMux(urls []*url.URL, policy string, timeout time.Duration, eject ejectCo
 	})
 	mux.Handle("GET /metrics", m.handler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if timeout > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		if cfg.timeout > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), cfg.timeout)
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
@@ -188,7 +196,12 @@ func main() {
 		fatal(err.Error())
 	}
 
-	mux, pool, err := newMux(backends, *policy, *timeout, ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax}, retry)
+	mux, pool, err := newMux(backends, config{
+		policy:  *policy,
+		timeout: *timeout,
+		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax},
+		retry:   retry,
+	})
 	if err != nil {
 		fatal(err.Error())
 	}
