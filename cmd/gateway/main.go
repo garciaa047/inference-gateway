@@ -119,7 +119,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, []*balancer.Backend, e
 		b.Handler = m.instrument(u.Redacted(), h)
 		backends = append(backends, b)
 	}
-	bal, err := balancer.New(cfg.policy, backends)
+	bal, err := balancer.New(cfg.policy, balancer.NewPool(backends...))
 	if err != nil {
 		return nil, nil, err
 	}

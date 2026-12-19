@@ -18,21 +18,27 @@ func newBackends(n int) []*Backend {
 func TestNew(t *testing.T) {
 	bs := newBackends(2)
 	for _, policy := range []string{"round-robin", "least-conn"} {
-		if _, err := New(policy, bs); err != nil {
+		if _, err := New(policy, NewPool(bs...)); err != nil {
 			t.Errorf("New(%q): %v", policy, err)
 		}
 	}
-	if _, err := New("random", bs); err == nil {
+	if _, err := New("random", NewPool(bs...)); err == nil {
 		t.Error("New with unknown policy: want error")
 	}
-	if _, err := New("round-robin", nil); err == nil {
-		t.Error("New with no backends: want error")
+	for _, policy := range []string{"round-robin", "least-conn"} {
+		bal, err := New(policy, NewPool())
+		if err != nil {
+			t.Fatalf("New(%q) with an empty pool: %v", policy, err)
+		}
+		if b := bal.Pick(); b != nil {
+			t.Errorf("%s: Pick on an empty pool = %v, want nil", policy, b.URL)
+		}
 	}
 }
 
 func TestRoundRobinOrder(t *testing.T) {
 	bs := newBackends(3)
-	rr := &RoundRobin{backends: bs}
+	rr := &RoundRobin{pool: NewPool(bs...)}
 	for i := 0; i < 6; i++ {
 		if got := rr.Pick(); got != bs[i%3] {
 			t.Fatalf("pick %d: got wrong backend", i)
@@ -42,7 +48,7 @@ func TestRoundRobinOrder(t *testing.T) {
 
 func TestRoundRobinConcurrent(t *testing.T) {
 	bs := newBackends(4)
-	rr := &RoundRobin{backends: bs}
+	rr := &RoundRobin{pool: NewPool(bs...)}
 	counts := make([]atomic.Int64, len(bs))
 	index := map[*Backend]int{}
 	for i, b := range bs {
@@ -73,7 +79,7 @@ func TestLeastConnPicksFewestInFlight(t *testing.T) {
 	bs[0].inflight.Store(3)
 	bs[1].inflight.Store(1)
 	bs[2].inflight.Store(2)
-	lc := &LeastConn{backends: bs}
+	lc := &LeastConn{pool: NewPool(bs...)}
 
 	for i := 0; i < 5; i++ {
 		if got := lc.Pick(); got != bs[1] {
@@ -83,7 +89,7 @@ func TestLeastConnPicksFewestInFlight(t *testing.T) {
 }
 
 func TestLeastConnSpreadsTies(t *testing.T) {
-	lc := &LeastConn{backends: newBackends(3)}
+	lc := &LeastConn{pool: NewPool(newBackends(3)...)}
 	seen := map[*Backend]bool{}
 	for i := 0; i < 3; i++ {
 		seen[lc.Pick()] = true
@@ -116,7 +122,7 @@ func TestPoliciesSkipDownBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn"} {
 		bs := newBackends(3)
 		bs[1].SetHealthy(false)
-		bal, _ := New(policy, bs)
+		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 6; i++ {
 			if got := bal.Pick(); got == bs[1] {
 				t.Fatalf("%s picked a down backend", policy)
@@ -138,7 +144,7 @@ func TestLeastConnIgnoresIdleDownBackend(t *testing.T) {
 	bs := newBackends(2)
 	bs[0].SetHealthy(false) // idle, but down
 	bs[1].inflight.Store(5)
-	lc := &LeastConn{backends: bs}
+	lc := &LeastConn{pool: NewPool(bs...)}
 	for i := 0; i < 4; i++ {
 		if got := lc.Pick(); got != bs[1] {
 			t.Fatal("picked the down backend")
@@ -166,7 +172,7 @@ func TestPoliciesSkipEjectedBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn"} {
 		bs := newBackends(2)
 		bs[0].EjectUntil(time.Now().Add(time.Hour))
-		bal, _ := New(policy, bs)
+		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 4; i++ {
 			if got := bal.Pick(); got != bs[1] {
 				t.Fatalf("%s picked an ejected backend", policy)
@@ -179,7 +185,7 @@ func TestPoliciesSkipGivenBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn"} {
 		bs := newBackends(3)
 		bs[1].inflight.Store(5) // least-conn would pick bs[0] or bs[2] first
-		bal, _ := New(policy, bs)
+		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 6; i++ {
 			if got := bal.Pick(bs[0], bs[2]); got != bs[1] {
 				t.Fatalf("%s: picked a skipped backend", policy)
@@ -188,5 +194,52 @@ func TestPoliciesSkipGivenBackends(t *testing.T) {
 		if got := bal.Pick(bs...); got != nil {
 			t.Errorf("%s with every backend skipped: got a backend, want nil", policy)
 		}
+	}
+}
+
+func TestPoolAddRemove(t *testing.T) {
+	bs := newBackends(3)
+	p := NewPool(bs[0])
+	p.Add(bs[1])
+	p.Add(bs[2])
+	if got := len(p.Backends()); got != 3 {
+		t.Fatalf("%d backends after two adds, want 3", got)
+	}
+	if !p.Remove(bs[1]) {
+		t.Fatal("Remove of a member returned false")
+	}
+	if p.Remove(bs[1]) {
+		t.Error("second Remove of the same backend returned true")
+	}
+	got := p.Backends()
+	if len(got) != 2 || got[0] != bs[0] || got[1] != bs[2] {
+		t.Errorf("backends after remove = %v, want the first and third", got)
+	}
+}
+
+func TestPoolChangesWhilePicking(t *testing.T) {
+	bs := newBackends(4)
+	pool := NewPool(bs[:2]...)
+	for _, policy := range []string{"round-robin", "least-conn"} {
+		bal, _ := New(policy, pool)
+		var wg sync.WaitGroup
+		for g := 0; g < 4; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 1000; i++ {
+					if bal.Pick() == nil {
+						t.Error("Pick returned nil while two backends were always in the pool")
+						return
+					}
+				}
+			}()
+		}
+		for i := 0; i < 200; i++ {
+			b := bs[2+i%2]
+			pool.Add(b)
+			pool.Remove(b)
+		}
+		wg.Wait()
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -72,31 +73,80 @@ func usable(b *Backend, skip []*Backend) bool {
 	return b.Healthy()
 }
 
-// New returns the balancer for the named policy.
-func New(policy string, backends []*Backend) (Balancer, error) {
-	if len(backends) == 0 {
-		return nil, fmt.Errorf("no backends")
+// Pool is the set of backends a balancer picks from. Backends can be added and
+// removed while picks run: each change stores a new slice, so a pick works on
+// a snapshot and never takes a lock.
+type Pool struct {
+	mu   sync.Mutex // serializes changes
+	list atomic.Pointer[[]*Backend]
+}
+
+// NewPool returns a pool holding the given backends.
+func NewPool(backends ...*Backend) *Pool {
+	p := &Pool{}
+	list := append([]*Backend(nil), backends...)
+	p.list.Store(&list)
+	return p
+}
+
+// Backends returns the current backends. The slice must not be modified.
+func (p *Pool) Backends() []*Backend {
+	return *p.list.Load()
+}
+
+// Add appends a backend to the pool.
+func (p *Pool) Add(b *Backend) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	old := *p.list.Load()
+	list := make([]*Backend, len(old), len(old)+1)
+	copy(list, old)
+	list = append(list, b)
+	p.list.Store(&list)
+}
+
+// Remove takes a backend out of the pool and reports whether it was there.
+func (p *Pool) Remove(b *Backend) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	old := *p.list.Load()
+	list := make([]*Backend, 0, len(old))
+	for _, x := range old {
+		if x != b {
+			list = append(list, x)
+		}
 	}
+	if len(list) == len(old) {
+		return false
+	}
+	p.list.Store(&list)
+	return true
+}
+
+// New returns the balancer for the named policy, picking from pool. The pool
+// may start empty.
+func New(policy string, pool *Pool) (Balancer, error) {
 	switch policy {
 	case "round-robin":
-		return &RoundRobin{backends: backends}, nil
+		return &RoundRobin{pool: pool}, nil
 	case "least-conn":
-		return &LeastConn{backends: backends}, nil
+		return &LeastConn{pool: pool}, nil
 	}
 	return nil, fmt.Errorf("unknown policy %q: want round-robin or least-conn", policy)
 }
 
 // RoundRobin hands out backends in turn.
 type RoundRobin struct {
-	backends []*Backend
-	next     atomic.Uint64
+	pool *Pool
+	next atomic.Uint64
 }
 
 func (rr *RoundRobin) Pick(skip ...*Backend) *Backend {
-	n := uint64(len(rr.backends))
+	backends := rr.pool.Backends()
+	n := uint64(len(backends))
 	start := rr.next.Add(1) - 1
 	for i := uint64(0); i < n; i++ {
-		if b := rr.backends[(start+i)%n]; usable(b, skip) {
+		if b := backends[(start+i)%n]; usable(b, skip) {
 			return b
 		}
 	}
@@ -107,16 +157,17 @@ func (rr *RoundRobin) Pick(skip ...*Backend) *Backend {
 // at a rotating offset so ties are spread evenly instead of always going to the
 // first backend.
 type LeastConn struct {
-	backends []*Backend
-	next     atomic.Uint64
+	pool *Pool
+	next atomic.Uint64
 }
 
 func (lc *LeastConn) Pick(skip ...*Backend) *Backend {
-	n := uint64(len(lc.backends))
+	backends := lc.pool.Backends()
+	n := uint64(len(backends))
 	start := lc.next.Add(1) - 1
 	var best *Backend
 	for i := uint64(0); i < n; i++ {
-		b := lc.backends[(start+i)%n]
+		b := backends[(start+i)%n]
 		if usable(b, skip) && (best == nil || b.InFlight() < best.InFlight()) {
 			best = b
 		}
