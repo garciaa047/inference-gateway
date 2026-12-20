@@ -62,6 +62,17 @@ A request that gets a 502 or 503 is sent again to another backend, up to `-retri
 means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
 Prometheus metrics are served on `/metrics`.
 
+To limit how fast each client can send, point the gateway at Redis and set a limit:
+
+```
+go run ./cmd/gateway -backend http://localhost:9000 -redis-addr localhost:6379 -rate-limit 100
+```
+
+Each client may send `-rate-limit` requests per `-rate-window` (default `1s`); more get
+429 with `Retry-After`. Clients are told apart by their `X-Api-Key` header, or by address
+when they send none. Several gateways sharing one Redis share the limits. If Redis does
+not answer within 50ms the request goes through unchecked.
+
 Workers can also join the gateway on their own. Give the gateway an admin port, which is
 kept apart from the public one, and point each worker at it with `-register`:
 
@@ -83,7 +94,9 @@ docker compose up --build
 
 This also starts Prometheus on http://localhost:9090 and a Grafana dashboard on
 http://localhost:3000/d/gateway. The gateway listens on port 8080. Set `GATEWAY_PORT`,
-`PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports.
+`PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports. Compose also runs Redis;
+set `GATEWAY_RATE_LIMIT` to a number of requests per second per client to turn on rate
+limiting.
 
 To run two real embedding workers behind a second gateway on port 8081 (set
 `MODEL_GATEWAY_PORT` to change it), add the `model` profile. Building the worker image
