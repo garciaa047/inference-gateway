@@ -130,3 +130,17 @@ func TestRateLimitFailsOpenWithoutRedis(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimitMetrics(t *testing.T) {
+	mux, _, mr := limitedMux(t, 1)
+
+	send(mux, "/embed", "a", "192.0.2.1:1000")
+	send(mux, "/embed", "a", "192.0.2.1:1000")
+	mr.Close()
+	send(mux, "/embed", "a", "192.0.2.1:1000")
+
+	body := scrape(t, mux)
+	wantMetric(t, body, `gateway_rate_limit_total{result="allowed"} 1`)
+	wantMetric(t, body, `gateway_rate_limit_total{result="limited"} 1`)
+	wantMetric(t, body, `gateway_rate_limit_total{result="error"} 1`)
+}

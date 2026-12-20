@@ -18,6 +18,7 @@ type metrics struct {
 	duration *prometheus.HistogramVec
 	inflight *prometheus.GaugeVec
 	retries  *prometheus.CounterVec
+	limited  *prometheus.CounterVec
 }
 
 func newMetrics() *metrics {
@@ -42,6 +43,10 @@ func newMetrics() *metrics {
 			Help: "Retries of failed requests: sent to another backend, or denied by the retry budget.",
 		}, []string{"result"}),
 	}
+	m.limited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_rate_limit_total",
+		Help: "Rate limit checks: allowed, limited (429), or error (Redis unavailable, request allowed).",
+	}, []string{"result"})
 	m.retries.WithLabelValues("sent")
 	m.retries.WithLabelValues("budget_exhausted")
 	m.registry.MustRegister(
@@ -49,6 +54,7 @@ func newMetrics() *metrics {
 		m.duration,
 		m.inflight,
 		m.retries,
+		m.limited,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

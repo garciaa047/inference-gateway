@@ -156,6 +156,10 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		forward(w, r, bal, retry)
 	})
 	if cfg.limit != nil {
+		cfg.limit.results = m.limited
+		for _, result := range []string{"allowed", "limited", "error"} {
+			m.limited.WithLabelValues(result)
+		}
 		proxied = cfg.limit.wrap(proxied)
 	}
 	mux.Handle("/", proxied)

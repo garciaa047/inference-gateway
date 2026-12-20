@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,7 +29,8 @@ type rateLimiter struct {
 	window time.Duration
 	now    func() time.Time
 
-	failing atomic.Bool // the last Redis call failed; only changes are logged
+	results *prometheus.CounterVec // set by newMux
+	failing atomic.Bool            // the last Redis call failed; only changes are logged
 }
 
 func newRateLimiter(client *redis.Client, limit int, window time.Duration) *rateLimiter {
@@ -79,16 +81,25 @@ func (l *rateLimiter) allow(key string) (bool, time.Duration) {
 		if !l.failing.Swap(true) {
 			slog.Warn("rate limiter unavailable, letting requests through", "err", err)
 		}
+		l.count("error")
 		return true, 0
 	}
 	if l.failing.Swap(false) {
 		slog.Info("rate limiter available again")
 	}
 	if incr.Val() <= l.limit {
+		l.count("allowed")
 		return true, 0
 	}
+	l.count("limited")
 	end := time.Unix(0, (window+1)*int64(l.window))
 	return false, end.Sub(now)
+}
+
+func (l *rateLimiter) count(result string) {
+	if l.results != nil {
+		l.results.WithLabelValues(result).Inc()
+	}
 }
 
 // wrap answers 429 to requests over the limit and passes the rest to next.
