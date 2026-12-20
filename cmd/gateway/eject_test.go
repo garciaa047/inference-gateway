@@ -41,6 +41,16 @@ func TestEjectAfterConsecutiveErrors(t *testing.T) {
 	}
 }
 
+func TestClientCancellationsIgnored(t *testing.T) {
+	e, _ := testEjector(3, time.Hour)
+	for _, code := range []int{502, 502, statusClientClosed, 502} {
+		e.record(code)
+	}
+	if e.backend.Healthy() {
+		t.Fatal("a cancelled request reset the error count")
+	}
+}
+
 func TestEjectionEnds(t *testing.T) {
 	e, clock := testEjector(2, 10*time.Second)
 	e.record(502)

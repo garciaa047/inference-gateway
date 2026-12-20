@@ -37,8 +37,13 @@ func newEjector(b *balancer.Backend, cfg ejectConfig) *ejector {
 	return &ejector{backend: b, cfg: cfg, now: time.Now}
 }
 
-// record counts one finished request by its status code.
+// record counts one finished request by its status code. A request the client
+// gave up on says nothing about the backend, so it is neither a failure nor a
+// success; counting it as a success would let a hung backend reset its count.
 func (e *ejector) record(status int) {
+	if status == statusClientClosed {
+		return
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.now()
