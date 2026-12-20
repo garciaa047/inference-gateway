@@ -60,6 +60,10 @@ successful request, the time doubles, up to `-eject-max-time` (default `1m`). A 
 A request that gets a 502 or 503 is sent again to another backend, up to `-retries` times
 (default 1). Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
 means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
+With `-hedge-after` set (off by default), a request whose backend has not answered by
+then is also sent to a second backend; the first good answer is used and the other
+request is cancelled. Hedges are limited to `-hedge-budget` of the requests (default
+`0.1`, 0 means no limit), plus a reserve of 10.
 Prometheus metrics are served on `/metrics`.
 
 To limit how fast each client can send, point the gateway at Redis and set a limit:
@@ -129,7 +133,8 @@ prints and run loadgen against it. Options are listed at the top of the script:
 scripts/chaos.sh -n 3 -e 8 -d 4 -t 60
 ```
 
-Retries show up on the gateway's `/metrics` as `gateway_retries_total`.
+Retries and hedges show up on the gateway's `/metrics` as `gateway_retries_total` and
+`gateway_hedges_total`.
 
 Run the tests with `go test ./...`.
 
