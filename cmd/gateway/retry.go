@@ -89,13 +89,15 @@ func retryable(code int) bool {
 
 // attempt is the response writer for one try. A retryable response is held
 // back instead of sent, so the request can go to another backend; anything
-// else goes straight to the client.
+// else goes straight to the client. With holdAll every response is held, for
+// hedged tries that run side by side until one of them wins.
 type attempt struct {
-	w      http.ResponseWriter
-	header http.Header
-	status int
-	held   bool
-	body   bytes.Buffer
+	w       http.ResponseWriter
+	header  http.Header
+	status  int
+	held    bool
+	holdAll bool
+	body    bytes.Buffer
 }
 
 func newAttempt(w http.ResponseWriter) *attempt {
@@ -114,7 +116,7 @@ func (a *attempt) WriteHeader(code int) {
 		return
 	}
 	a.status = code
-	if retryable(code) {
+	if retryable(code) || a.holdAll {
 		a.held = true
 		return
 	}
@@ -129,7 +131,9 @@ func (a *attempt) Write(p []byte) (int, error) {
 	if !a.held {
 		return a.w.Write(p)
 	}
-	if room := maxHeldBody - a.body.Len(); room > 0 {
+	if a.holdAll && !retryable(a.status) {
+		a.body.Write(p) // may be the answer, so all of it
+	} else if room := maxHeldBody - a.body.Len(); room > 0 {
 		a.body.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil
@@ -144,10 +148,10 @@ func (a *attempt) FlushError() error {
 }
 
 // send writes a held response to the client.
-func (a *attempt) send() {
-	copyHeader(a.w.Header(), a.header)
-	a.w.WriteHeader(a.status)
-	a.w.Write(a.body.Bytes())
+func (a *attempt) send(w http.ResponseWriter) {
+	copyHeader(w.Header(), a.header)
+	w.WriteHeader(a.status)
+	w.Write(a.body.Bytes())
 }
 
 func copyHeader(dst, src http.Header) {
@@ -159,10 +163,11 @@ func copyHeader(dst, src http.Header) {
 // forward sends the request to a backend the balancer picks. When the answer is
 // a 502 or 503 it tries again on another backend, up to cfg.max more times, and
 // sends the client the first other answer, or the last failure. Retries stop
-// early when the retry budget is spent.
-func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg retryConfig) {
+// early when the retry budget is spent. With hedging on, each try may also go
+// to a second backend when the first is slow (see hedged).
+func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg retryConfig, hedge hedgeConfig) {
 	var body []byte
-	if cfg.max > 0 {
+	if cfg.max > 0 || hedge.after > 0 {
 		var err error
 		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		if err != nil {
@@ -174,14 +179,14 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			http.Error(w, "reading request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if cfg.budget != nil {
+		if cfg.max > 0 && cfg.budget != nil {
 			cfg.budget.request()
 		}
 	}
 
 	var tried []*balancer.Backend
 	var last *attempt
-	for len(tried) <= cfg.max {
+	for try := 0; try <= cfg.max; try++ {
 		// Check the budget before picking: a pick moves the round-robin position.
 		if last != nil && cfg.budget != nil && !cfg.budget.spend() {
 			cfg.count("budget_exhausted")
@@ -198,14 +203,22 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			cfg.count("sent")
 			slog.Info("retrying on another backend", "failed", tried[len(tried)-1].URL.Redacted(), "status", last.status, "next", b.URL.Redacted())
 		}
-		tried = append(tried, b)
-		if cfg.max > 0 {
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
+		var a *attempt
+		if hedge.after > 0 {
+			a, tried = hedged(r, body, b, bal, tried, hedge)
+		} else {
+			tried = append(tried, b)
+			if cfg.max > 0 {
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+			}
+			a = newAttempt(w)
+			b.ServeHTTP(a, r)
 		}
-		a := newAttempt(w)
-		b.ServeHTTP(a, r)
-		if !a.held {
+		if !retryable(a.status) {
+			if a.held {
+				a.send(w) // a hedged answer, held until it won
+			}
 			return
 		}
 		last = a
@@ -217,5 +230,5 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 		http.Error(w, "no healthy backends", http.StatusServiceUnavailable)
 		return
 	}
-	last.send()
+	last.send(w)
 }

@@ -95,6 +95,7 @@ type config struct {
 	timeout time.Duration // upstream timeout per request, 0 for none
 	eject   ejectConfig
 	retry   retryConfig
+	hedge   hedgeConfig
 	health  healthConfig
 	limit   *rateLimiter // nil when rate limiting is off
 }
@@ -153,7 +154,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		forward(w, r, bal, retry)
+		forward(w, r, bal, retry, cfg.hedge)
 	})
 	if cfg.limit != nil {
 		cfg.limit.results = m.limited
@@ -204,6 +205,7 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
 	retryBudgetRatio := flag.Float64("retry-budget", 0.2, "retries allowed as a fraction of requests, on top of a reserve of 10 (0 = no limit)")
+	hedgeAfter := flag.Duration("hedge-after", 0, "also send a request to a second backend when the first has not answered after this long (0 disables)")
 	healthInterval := flag.Duration("health-interval", 2*time.Second, "how often to probe each backend's /healthz (0 disables)")
 	healthTimeout := flag.Duration("health-timeout", time.Second, "timeout for one health probe")
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
@@ -226,6 +228,9 @@ func main() {
 	retry := retryConfig{max: *retries}
 	if *retryBudgetRatio > 0 {
 		retry.budget = newRetryBudget(*retryBudgetRatio)
+	}
+	if *hedgeAfter < 0 {
+		fatal("-hedge-after must be >= 0")
 	}
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
@@ -253,6 +258,7 @@ func main() {
 		timeout: *timeout,
 		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax},
 		retry:   retry,
+		hedge:   hedgeConfig{after: *hedgeAfter},
 		health:  healthConfig{interval: *healthInterval, client: &http.Client{Timeout: *healthTimeout}},
 		limit:   limiter,
 	})
