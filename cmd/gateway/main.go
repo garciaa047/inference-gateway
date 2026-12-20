@@ -96,6 +96,7 @@ type config struct {
 	eject   ejectConfig
 	retry   retryConfig
 	health  healthConfig
+	limit   *rateLimiter // nil when rate limiting is off
 }
 
 // newMux builds the gateway handler and the backend set, starting with the
@@ -141,7 +142,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		w.Write([]byte("ok\n"))
 	})
 	mux.Handle("GET /metrics", m.handler())
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	var proxied http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		timeout, err := requestTimeout(r, cfg.timeout)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -154,6 +155,10 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		}
 		forward(w, r, bal, retry)
 	})
+	if cfg.limit != nil {
+		proxied = cfg.limit.wrap(proxied)
+	}
+	mux.Handle("/", proxied)
 	return mux, set, nil
 }
 
@@ -200,6 +205,9 @@ func main() {
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
 	ejectTime := flag.Duration("eject-time", 5*time.Second, "how long a first ejection lasts; it doubles each time the backend is ejected again before a success")
 	ejectMax := flag.Duration("eject-max-time", time.Minute, "longest ejection")
+	redisAddr := flag.String("redis-addr", "", "Redis address for rate limiting, e.g. localhost:6379 (empty disables)")
+	rateLimit := flag.Int("rate-limit", 0, "requests each client may send per -rate-window (0 disables; needs -redis-addr)")
+	rateWindow := flag.Duration("rate-window", time.Second, "length of a rate limit window")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -218,6 +226,16 @@ func main() {
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
 	}
+	var limiter *rateLimiter
+	if *rateLimit < 0 || *rateWindow <= 0 {
+		fatal("-rate-limit must be >= 0 and -rate-window > 0")
+	}
+	if *rateLimit > 0 {
+		if *redisAddr == "" {
+			fatal("-rate-limit needs -redis-addr")
+		}
+		limiter = newRateLimiter(newRedisClient(*redisAddr), *rateLimit, *rateWindow)
+	}
 	var backends []*url.URL
 	if *backendFlag != "" {
 		var err error
@@ -232,6 +250,7 @@ func main() {
 		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax},
 		retry:   retry,
 		health:  healthConfig{interval: *healthInterval, client: &http.Client{Timeout: *healthTimeout}},
+		limit:   limiter,
 	})
 	if err != nil {
 		fatal(err.Error())
