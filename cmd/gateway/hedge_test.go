@@ -147,3 +147,31 @@ func TestHedgeSurvivesBackendDyingMidResponse(t *testing.T) {
 		t.Fatalf("status = %d, want 502", resp.StatusCode)
 	}
 }
+
+func TestHedgeBudgetAndMetrics(t *testing.T) {
+	var cancelled atomic.Int32
+	slow := slowServer(t, 100*time.Millisecond, &cancelled)
+	fast, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	mux, _, err := newMux([]*url.URL{slow, fast}, config{
+		policy: "round-robin",
+		// Ratio 0 never refills, so only the reserve of 10 hedges is there.
+		hedge: hedgeConfig{after: 10 * time.Millisecond, budget: newRetryBudget(0)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 24; i++ {
+		if rec := post(mux, "{}"); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, want 200", i, rec.Code)
+		}
+	}
+	body := scrape(t, mux)
+	wantMetric(t, body, `gateway_hedges_total{result="sent"} 10`)
+	wantMetric(t, body, `gateway_hedges_total{result="won"} 10`)
+	// How many requests start on the slow backend depends on where the hedges
+	// left round-robin, so only check that some were denied.
+	if strings.Contains(body, `gateway_hedges_total{result="budget_exhausted"} 0`+"\n") {
+		t.Error("no hedge was denied after the budget ran out")
+	}
+}

@@ -19,6 +19,7 @@ type metrics struct {
 	inflight *prometheus.GaugeVec
 	retries  *prometheus.CounterVec
 	limited  *prometheus.CounterVec
+	hedges   *prometheus.CounterVec
 }
 
 func newMetrics() *metrics {
@@ -47,6 +48,10 @@ func newMetrics() *metrics {
 		Name: "gateway_rate_limit_total",
 		Help: "Rate limit checks: allowed, limited (429), or error (Redis unavailable, request allowed).",
 	}, []string{"result"})
+	m.hedges = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_hedges_total",
+		Help: "Hedged requests: sent to a second backend, won (the hedge answered first), or denied by the hedge budget.",
+	}, []string{"result"})
 	m.retries.WithLabelValues("sent")
 	m.retries.WithLabelValues("budget_exhausted")
 	m.registry.MustRegister(
@@ -55,6 +60,7 @@ func newMetrics() *metrics {
 		m.inflight,
 		m.retries,
 		m.limited,
+		m.hedges,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

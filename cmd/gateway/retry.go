@@ -182,6 +182,9 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 		if cfg.max > 0 && cfg.budget != nil {
 			cfg.budget.request()
 		}
+		if hedge.after > 0 && hedge.budget != nil {
+			hedge.budget.request()
+		}
 	}
 
 	var tried []*balancer.Backend
