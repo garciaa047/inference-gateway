@@ -6,7 +6,9 @@ A load-balanced inference service written in Go. A gateway routes requests acros
 
 ## Running
 
-Requires Go 1.22 or newer.
+Requires Go 1.22 or newer. Run the tests with `go test ./...`.
+
+### Workers
 
 Start one or more fake workers, which answer `POST /embed` with dummy vectors:
 
@@ -36,6 +38,8 @@ threads per run. At most `-max-queue` requests (default 256) wait for the model;
 get 503 with `Retry-After` at once. Batch size, model time, queue wait and turned-away
 requests are on the worker's `/metrics`.
 
+### Gateway
+
 Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
 Every request except `/healthz` is forwarded to one of them:
 
@@ -45,26 +49,32 @@ curl localhost:8080/healthz
 curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 ```
 
-Gateway flags: `-policy` picks the balancing policy (`round-robin`, the default, or
-`least-conn`), and `-timeout` sets the upstream timeout per request (default `10s`).
-A backend that times out gets a 504, one that can't be reached a 502. The time left is
-sent to the backend in an `X-Timeout-Ms` header, and the worker drops a request whose time
-ran out while it was queued. A client can send the same header to ask for a shorter timeout.
-The gateway probes each backend's `/healthz` every `-health-interval` (default `2s`, 0
-turns it off, `-health-timeout` default `1s`) and skips backends that fail; with none
-left it answers 503.
-After `-eject-after` 5xx responses in a row (default 5, 0 turns it off) a backend gets no
-requests for `-eject-time` (default `5s`). Each time it is ejected again before a
-successful request, the time doubles, up to `-eject-max-time` (default `1m`). A 503 with
-`Retry-After` means the backend is busy, so it does not count toward ejection.
-A request that gets a 502 or 503 is sent again to another backend, up to `-retries` times
-(default 1). Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
-means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
-With `-hedge-after` set (off by default), a request whose backend has not answered by
-then is also sent to a second backend; the first good answer is used and the other
-request is cancelled. Hedges are limited to `-hedge-budget` of the requests (default
-`0.1`, 0 means no limit), plus a reserve of 10.
-Prometheus metrics are served on `/metrics`.
+Gateway flags:
+
+- `-policy` picks the balancing policy: `round-robin` (default) or `least-conn`.
+- `-timeout` sets the upstream timeout per request (default `10s`). A backend that times
+  out gets a 504, one that can't be reached a 502. The time left is sent to the backend
+  in an `X-Timeout-Ms` header, and the worker drops a request whose time ran out while it
+  was queued. A client can send the same header to ask for a shorter timeout.
+- `-health-interval` (default `2s`, 0 turns it off) and `-health-timeout` (default `1s`):
+  the gateway probes each backend's `/healthz` and skips backends that fail; with none
+  left it answers 503.
+- `-eject-after` (default 5, 0 turns it off): after that many 5xx responses in a row a
+  backend gets no requests for `-eject-time` (default `5s`). Each time it is ejected
+  again before a successful request, the time doubles, up to `-eject-max-time` (default
+  `1m`). A 503 with `Retry-After` means the backend is busy, so it does not count.
+- `-retries` (default 1): a request that gets a 502 or 503 is sent again to another
+  backend. Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
+  means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
+- `-hedge-after` (off by default): a request whose backend has not answered by then is
+  also sent to a second backend; the first good answer is used and the other request is
+  cancelled. Hedges are limited to `-hedge-budget` of the requests (default `0.1`, 0
+  means no limit), plus a reserve of 10.
+
+Prometheus metrics are served on `/metrics`. Retries and hedges show up there as
+`gateway_retries_total` and `gateway_hedges_total`.
+
+### Rate limiting
 
 To limit how fast each client can send, point the gateway at Redis and set a limit:
 
@@ -76,6 +86,8 @@ Each client may send `-rate-limit` requests per `-rate-window` (default `1s`); m
 429 with `Retry-After`. Clients are told apart by their `X-Api-Key` header, or by address
 when they send none. Several gateways sharing one Redis share the limits. If Redis does
 not answer within 50ms the request goes through unchecked.
+
+### Worker registration
 
 Workers can also join the gateway on their own. Give the gateway an admin port, which is
 kept apart from the public one, and point each worker at it with `-register`:
@@ -89,6 +101,8 @@ A worker sends a heartbeat every `-heartbeat` (default `2s`); the gateway drops 
 registered worker it has not heard from for `-heartbeat-ttl` (default `6s`). Workers
 announce `http://localhost:<port>` unless `-advertise` gives another URL. Backends from
 `-backend` never expire, and both can be used together.
+
+### Docker
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
 
@@ -109,6 +123,8 @@ downloads the model:
 ```
 docker compose --profile model up --build
 ```
+
+### Load testing
 
 Send requests at a fixed rate and print a summary with latency percentiles:
 
@@ -132,11 +148,6 @@ prints and run loadgen against it. Options are listed at the top of the script:
 ```
 scripts/chaos.sh -n 3 -e 8 -d 4 -t 60
 ```
-
-Retries and hedges show up on the gateway's `/metrics` as `gateway_retries_total` and
-`gateway_hedges_total`.
-
-Run the tests with `go test ./...`.
 
 ## License
 
