@@ -337,3 +337,63 @@ func TestBatcherShedsWhenQueueFull(t *testing.T) {
 		t.Fatalf("metrics are missing %q", want)
 	}
 }
+
+// embedAsync calls embed with the given time left (0 for no deadline) and
+// returns a channel with its error.
+func embedAsync(t *testing.T, b *batcher, left time.Duration, inputs ...[]int64) chan error {
+	t.Helper()
+	ctx := context.Background()
+	if left > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, left)
+		t.Cleanup(cancel)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := b.embed(ctx, inputs); done <- err }()
+	return done
+}
+
+func TestBatcherTurnsAwayRequestsThatWouldMissDeadline(t *testing.T) {
+	b := newBatcher(4, 0, 64, (&fakeModel{}).run)
+	b.metrics = newMetrics()
+	b.perInput.Store(int64(5 * time.Second))
+
+	// With the loop not running, a full batch waits in the queue. One more
+	// input goes into a second batch, which ends after 8 inputs, or 40s.
+	first := embedAsync(t, b, 0, []int64{1}, []int64{1}, []int64{1}, []int64{1})
+	waitQueued(t, b, 1)
+	if err := <-embedAsync(t, b, 30*time.Second, []int64{2}); !errors.Is(err, errWouldMiss) {
+		t.Fatalf("30s left: err %v, want errWouldMiss", err)
+	}
+	second := embedAsync(t, b, 5*time.Minute, []int64{3})
+	waitQueued(t, b, 2)
+
+	go b.loop()
+	defer close(b.jobs)
+	for _, c := range []chan error{first, second} {
+		if err := <-c; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := b.pending.Load(); n != 0 {
+		t.Errorf("%d inputs still pending after the queue drained", n)
+	}
+	rec := httptest.NewRecorder()
+	b.metrics.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := "worker_shed_requests_total 1\n"; !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("metrics are missing %q", want)
+	}
+}
+
+func TestBatcherRunsLoneRequestDespiteSlowAverage(t *testing.T) {
+	b := newBatcher(4, 0, 64, (&fakeModel{}).run)
+	b.perInput.Store(int64(time.Hour)) // one very slow batch in the past
+	go b.loop()
+	defer close(b.jobs)
+	if err := <-embedAsync(t, b, 30*time.Second, []int64{1}); err != nil {
+		t.Fatal(err)
+	}
+	if avg := time.Duration(b.perInput.Load()); avg >= time.Hour {
+		t.Fatalf("average still %v after a fast batch", avg)
+	}
+}

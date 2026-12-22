@@ -93,10 +93,10 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		batch[i] = wk.tok.Encode(text, maxTokens)
 	}
 	vecs, err := wk.batcher.embed(ctx, batch)
-	if errors.Is(err, errQueueFull) {
+	if errors.Is(err, errQueueFull) || errors.Is(err, errWouldMiss) {
 		// Tells the gateway this worker is busy, not broken: try another one.
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "worker busy, queue full", http.StatusServiceUnavailable)
+		http.Error(w, "worker busy: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

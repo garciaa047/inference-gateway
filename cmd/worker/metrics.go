@@ -44,7 +44,7 @@ func newMetrics() *metrics {
 		}),
 		shed: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "worker_shed_requests_total",
-			Help: "Requests turned away with 503 because the queue was full.",
+			Help: "Requests turned away with 503 because the queue was full or too long for their deadline.",
 		}),
 	}
 	m.registry.MustRegister(

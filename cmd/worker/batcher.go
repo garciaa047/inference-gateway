@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,8 @@ type result struct {
 // The queue holds at most maxQueue jobs. When it is full, embed fails at once
 // with errQueueFull instead of waiting: a request that would only time out in
 // the queue is better answered now, so the client or gateway can go elsewhere.
+// For the same reason, embed fails at once with errWouldMiss when the inputs
+// ahead of a request would take longer to run than the time it has left.
 type batcher struct {
 	jobs     chan *job
 	maxBatch int
@@ -44,10 +47,20 @@ type batcher struct {
 	after func(time.Duration) (<-chan time.Time, func())
 	// metrics, when set, records every batch.
 	metrics *metrics
+
+	// pending counts the inputs of all jobs not finished yet, queued or running.
+	pending atomic.Int64
+	// perInput is a moving average of the model time per input, in
+	// nanoseconds; 0 until the first batch has run.
+	perInput atomic.Int64
 }
 
 // errQueueFull is returned by embed when the queue has no room.
 var errQueueFull = errors.New("queue full")
+
+// errWouldMiss is returned by embed when the request is not expected to finish
+// before its deadline.
+var errWouldMiss = errors.New("queue too long for the deadline")
 
 func newBatcher(maxBatch int, maxWait time.Duration, maxQueue int, run func([][]int64) ([][]float32, error)) *batcher {
 	return &batcher{
@@ -65,15 +78,21 @@ func startTimer(d time.Duration) (<-chan time.Time, func()) {
 }
 
 // embed queues inputs and waits for their vectors, or until ctx is done. It
-// fails with errQueueFull when the queue has no room.
+// fails with errQueueFull when the queue has no room, and with errWouldMiss
+// when ctx's deadline is closer than the time the queue is expected to take.
 func (b *batcher) embed(ctx context.Context, inputs [][]int64) ([][]float32, error) {
+	n := int64(len(inputs))
+	if b.wouldMiss(ctx, n, b.pending.Load()+n) {
+		b.countShed()
+		return nil, errWouldMiss
+	}
 	j := &job{ctx: ctx, inputs: inputs, queued: time.Now(), done: make(chan result, 1)}
+	b.pending.Add(n)
 	select {
 	case b.jobs <- j:
 	default:
-		if b.metrics != nil {
-			b.metrics.shed.Inc()
-		}
+		b.pending.Add(-n)
+		b.countShed()
 		return nil, errQueueFull
 	}
 	select {
@@ -84,12 +103,36 @@ func (b *batcher) embed(ctx context.Context, inputs [][]int64) ([][]float32, err
 	}
 }
 
+// wouldMiss reports whether a request of n inputs would miss ctx's deadline if
+// total inputs, its own included, have to run before it is answered. A request
+// with nothing else in the worker never would: running it is the only way to
+// correct an average that one slow batch pushed too high.
+func (b *batcher) wouldMiss(ctx context.Context, n, total int64) bool {
+	deadline, ok := ctx.Deadline()
+	if !ok || total <= n {
+		return false
+	}
+	// The answer comes when the whole batch is done, and with a queue this long
+	// later requests will fill it up.
+	if size := int64(b.maxBatch); total > size {
+		total = (total + size - 1) / size * size
+	}
+	return time.Until(deadline) < time.Duration(total*b.perInput.Load())
+}
+
+func (b *batcher) countShed() {
+	if b.metrics != nil {
+		b.metrics.shed.Inc()
+	}
+}
+
 // expired reports whether j's caller has given up, and if so drops j.
 func (b *batcher) expired(j *job) bool {
 	err := j.ctx.Err()
 	if err == nil {
 		return false
 	}
+	b.pending.Add(-int64(len(j.inputs)))
 	j.done <- result{err: err}
 	if b.metrics != nil {
 		b.metrics.expired.Inc()
@@ -160,8 +203,11 @@ func (b *batcher) runBatch(batch []*job, size int) {
 	}
 	start := time.Now()
 	vecs, err := b.run(seqs)
+	took := time.Since(start)
+	b.pending.Add(-int64(size))
+	b.recordTime(took, size)
 	if b.metrics != nil {
-		b.metrics.observeBatch(start, size, time.Since(start), batch)
+		b.metrics.observeBatch(start, size, took, batch)
 	}
 	if err == nil && len(vecs) != len(seqs) {
 		err = fmt.Errorf("model returned %d vectors for %d inputs", len(vecs), len(seqs))
@@ -175,4 +221,14 @@ func (b *batcher) runBatch(batch []*job, size int) {
 		j.done <- result{vecs: vecs[:n:n]}
 		vecs = vecs[n:]
 	}
+}
+
+// recordTime adds a batch to the moving average of model time per input, which
+// covers roughly the last eight batches.
+func (b *batcher) recordTime(took time.Duration, size int) {
+	avg := int64(took) / int64(size)
+	if old := b.perInput.Load(); old != 0 {
+		avg = old + (avg-old)/8
+	}
+	b.perInput.Store(avg)
 }
