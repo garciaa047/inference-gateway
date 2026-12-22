@@ -27,7 +27,8 @@ type result struct {
 // runs them as one batch. A job is never split, so a request larger than
 // maxBatch runs on its own. A job whose context is already done when it is
 // taken off the queue is dropped without running: its caller has given up, so
-// the model's time is better spent on the requests behind it.
+// the model's time is better spent on the requests behind it. So is a job whose
+// batch is not expected to finish in time.
 //
 // With maxWait above zero, a batch that is not full waits up to maxWait,
 // counted from when its first job was taken, for more jobs to arrive.
@@ -126,15 +127,28 @@ func (b *batcher) countShed() {
 	}
 }
 
-// expired reports whether j's caller has given up, and if so drops j.
-func (b *batcher) expired(j *job) bool {
+// dropped is called for every job taken off the queue. It reports whether j
+// can no longer be answered in time, and if so drops it: with the context's
+// error when j's caller has given up, and with errWouldMiss when the batch j
+// would join is expected to end after its deadline.
+func (b *batcher) dropped(j *job) bool {
+	n := int64(len(j.inputs))
 	err := j.ctx.Err()
-	if err == nil {
-		return false
+	expired := err != nil
+	if !expired {
+		// Nothing is running now, so pending is what is left for this batch
+		// and the ones after it.
+		batch := min(b.pending.Load(), max(int64(b.maxBatch), n))
+		if !b.wouldMiss(j.ctx, n, batch) {
+			return false
+		}
+		err = errWouldMiss
 	}
-	b.pending.Add(-int64(len(j.inputs)))
+	b.pending.Add(-n)
 	j.done <- result{err: err}
-	if b.metrics != nil {
+	if !expired {
+		b.countShed()
+	} else if b.metrics != nil {
 		b.metrics.expired.Inc()
 	}
 	return true
@@ -149,7 +163,7 @@ func (b *batcher) loop() {
 			if !ok {
 				return
 			}
-			if b.expired(j) {
+			if b.dropped(j) {
 				continue
 			}
 			next = j
@@ -181,7 +195,7 @@ func (b *batcher) loop() {
 			if !ok {
 				break fill
 			}
-			if b.expired(j) {
+			if b.dropped(j) {
 				continue
 			}
 			if size+len(j.inputs) > b.maxBatch {

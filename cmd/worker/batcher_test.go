@@ -397,3 +397,31 @@ func TestBatcherRunsLoneRequestDespiteSlowAverage(t *testing.T) {
 		t.Fatalf("average still %v after a fast batch", avg)
 	}
 }
+
+func TestBatcherDropsQueuedRequestThatWouldMissDeadline(t *testing.T) {
+	f := &fakeModel{}
+	b := newBatcher(4, 0, 64, f.run)
+
+	// Both are let in while no batch has been timed yet; then the model turns
+	// out to need 20s per input.
+	late := embedAsync(t, b, 30*time.Second, []int64{1})
+	waitQueued(t, b, 1)
+	patient := embedAsync(t, b, 0, []int64{2})
+	waitQueued(t, b, 2)
+	b.perInput.Store(int64(20 * time.Second))
+
+	go b.loop()
+	defer close(b.jobs)
+	if err := <-late; !errors.Is(err, errWouldMiss) {
+		t.Fatalf("late request: err %v, want errWouldMiss", err)
+	}
+	if err := <-patient; err != nil {
+		t.Fatal(err)
+	}
+	if got := f.sizes(); len(got) != 1 || got[0] != 1 {
+		t.Errorf("batch sizes %v, want one batch of 1", got)
+	}
+	if n := b.pending.Load(); n != 0 {
+		t.Errorf("%d inputs still pending after the queue drained", n)
+	}
+}
