@@ -51,6 +51,12 @@ func (b *Backend) EjectUntil(t time.Time) {
 	b.ejectedUntil.Store(t.UnixNano())
 }
 
+// Ejected reports whether the backend is ejected right now.
+func (b *Backend) Ejected() bool {
+	until := b.ejectedUntil.Load()
+	return until != 0 && time.Now().UnixNano() < until
+}
+
 // SetHealthy marks the backend up or down and reports whether that changed it.
 func (b *Backend) SetHealthy(ok bool) bool {
 	return b.down.Swap(!ok) != !ok

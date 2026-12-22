@@ -154,13 +154,16 @@ func TestLeastConnIgnoresIdleDownBackend(t *testing.T) {
 
 func TestEjectUntil(t *testing.T) {
 	b := &Backend{}
+	if b.Ejected() {
+		t.Fatal("new backend reports ejected")
+	}
 	b.EjectUntil(time.Now().Add(time.Hour))
-	if b.Healthy() {
-		t.Fatal("ejected backend is healthy")
+	if b.Healthy() || !b.Ejected() {
+		t.Fatal("ejected backend is healthy or not reported ejected")
 	}
 	b.EjectUntil(time.Now().Add(-time.Millisecond))
-	if !b.Healthy() {
-		t.Fatal("backend whose ejection ended is not healthy")
+	if !b.Healthy() || b.Ejected() {
+		t.Fatal("backend whose ejection ended is not healthy or still reported ejected")
 	}
 	b.SetHealthy(false)
 	if b.Healthy() {
