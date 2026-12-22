@@ -35,7 +35,8 @@ The worker runs requests that queue up while the model is busy as one batch of u
 `-max-batch` inputs (default 32; 1 turns batching off). `-max-wait` (default 0) lets a
 batch that is not full wait that long for more requests. `-threads` sets the ONNX Runtime
 threads per run. At most `-max-queue` requests (default 256) wait for the model; more
-get 503 with `Retry-After` at once. Batch size, model time, queue wait and turned-away
+get 503 with `Retry-After` at once, and so do requests that the queue would hold past
+their deadline. Batch size, model time, queue wait and turned-away
 requests are on the worker's `/metrics`.
 
 ### Gateway
@@ -62,7 +63,9 @@ Gateway flags:
 - `-eject-after` (default 5, 0 turns it off): after that many 5xx responses in a row a
   backend gets no requests for `-eject-time` (default `5s`). Each time it is ejected
   again before a successful request, the time doubles, up to `-eject-max-time` (default
-  `1m`). A 503 with `Retry-After` means the backend is busy, so it does not count.
+  `1m`). A 503 with `Retry-After` means the backend is busy, so it does not count. At most
+  `-eject-max-fraction` of the backends (default `0.5`) are ejected at once, so a lone
+  backend never is.
 - `-retries` (default 1): a request that gets a 502 or 503 is sent again to another
   backend. Retries are limited to `-retry-budget` of the requests (default `0.2`, 0
   means no limit), plus a reserve of 10. Request bodies over 1 MiB get a 413.
