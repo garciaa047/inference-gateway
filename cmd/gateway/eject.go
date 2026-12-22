@@ -15,6 +15,9 @@ type ejectConfig struct {
 	threshold int           // consecutive 5xx responses that eject a backend
 	duration  time.Duration // how long the first ejection lasts
 	max       time.Duration // cap on the doubled ejection time
+	// maxFraction is the largest share of the backends that may be ejected
+	// at the same time; 0 means no cap.
+	maxFraction float64
 }
 
 // ejector watches the responses of one backend and ejects it after threshold
@@ -26,6 +29,7 @@ type ejector struct {
 	backend *balancer.Backend
 	cfg     ejectConfig
 	now     func() time.Time
+	gate    *ejectGate // nil for no cap on ejections across backends
 
 	mu        sync.Mutex
 	fails     int
@@ -63,10 +67,47 @@ func (e *ejector) record(status int) {
 	}
 	e.fails = 0
 	d := e.backoff()
+	if !e.gate.eject(e.backend, now.Add(d)) {
+		return
+	}
 	e.ejections++
 	e.until = now.Add(d)
-	e.backend.EjectUntil(e.until)
 	slog.Warn("backend ejected", "backend", e.backend.URL.Redacted(), "for", d, "after_errors", e.cfg.threshold, "ejections", e.ejections)
+}
+
+// ejectGate caps how many backends are ejected at once. When every backend
+// fails together, the cause is usually shared (an overload or a stall upstream
+// of them all), and ejecting them all would turn a slow moment into an outage
+// with no backend to send requests to.
+type ejectGate struct {
+	backends func() []*balancer.Backend
+	fraction float64
+
+	mu sync.Mutex // makes counting and ejecting one step
+}
+
+// eject ejects b until t, unless that would put more than the gate's fraction
+// of the backends in ejection. It reports whether b was ejected. A nil gate
+// always ejects.
+func (g *ejectGate) eject(b *balancer.Backend, t time.Time) bool {
+	if g == nil {
+		b.EjectUntil(t)
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	all := g.backends()
+	n := 1 // b itself
+	for _, o := range all {
+		if o != b && o.Ejected() {
+			n++
+		}
+	}
+	if float64(n) > g.fraction*float64(len(all)) {
+		return false
+	}
+	b.EjectUntil(t)
+	return true
 }
 
 // backoff is how long the next ejection lasts: duration, doubled for each

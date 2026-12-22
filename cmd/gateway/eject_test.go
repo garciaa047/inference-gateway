@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -214,5 +215,58 @@ func TestShedding(t *testing.T) {
 	}
 	if shedding(502, with) {
 		t.Error("502 should count as a failure")
+	}
+}
+
+func TestEjectGateCapsEjections(t *testing.T) {
+	for _, tc := range []struct {
+		backends int
+		fraction float64
+		want     int // backends ejected after all of them fail
+	}{
+		{1, 0.5, 0},
+		{2, 0.5, 1},
+		{3, 0.5, 1},
+		{4, 0.5, 2},
+		{3, 1, 3},
+	} {
+		var all []*balancer.Backend
+		for i := 0; i < tc.backends; i++ {
+			u, _ := url.Parse(fmt.Sprintf("http://backend%d:9000", i))
+			all = append(all, &balancer.Backend{URL: u})
+		}
+		gate := &ejectGate{backends: func() []*balancer.Backend { return all }, fraction: tc.fraction}
+		for _, b := range all {
+			e := newEjector(b, ejectConfig{threshold: 2, duration: time.Hour, max: time.Hour})
+			e.gate = gate
+			e.record(502)
+			e.record(502)
+		}
+		got := 0
+		for _, b := range all {
+			if b.Ejected() {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%d backends, fraction %v: %d ejected, want %d", tc.backends, tc.fraction, got, tc.want)
+		}
+	}
+}
+
+func TestEjectGateAllowsAnotherOnceOneReturns(t *testing.T) {
+	ua, _ := url.Parse("http://a:9000")
+	ub, _ := url.Parse("http://b:9000")
+	a, b := &balancer.Backend{URL: ua}, &balancer.Backend{URL: ub}
+	gate := &ejectGate{backends: func() []*balancer.Backend { return []*balancer.Backend{a, b} }, fraction: 0.5}
+	if !gate.eject(a, time.Now().Add(time.Hour)) {
+		t.Fatal("first ejection refused")
+	}
+	if gate.eject(b, time.Now().Add(time.Hour)) {
+		t.Fatal("second ejection allowed while the first lasts")
+	}
+	a.EjectUntil(time.Now().Add(-time.Millisecond)) // first ejection over
+	if !gate.eject(b, time.Now().Add(time.Hour)) {
+		t.Fatal("ejection refused after the first one ended")
 	}
 }

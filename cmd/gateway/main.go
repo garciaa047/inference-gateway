@@ -117,6 +117,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 			m.hedges.WithLabelValues(result)
 		}
 	}
+	var gate *ejectGate // set below, once the pool exists
 	build := func(u *url.URL) *balancer.Backend {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = transport
@@ -129,13 +130,18 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		b := &balancer.Backend{URL: u}
 		var h http.Handler = p
 		if cfg.eject.threshold > 0 {
-			h = newEjector(b, cfg.eject).wrap(h)
+			e := newEjector(b, cfg.eject)
+			e.gate = gate
+			h = e.wrap(h)
 		}
 		b.Handler = m.instrument(u.Redacted(), h)
 		return b
 	}
 	set := newMembers(build, cfg.health)
 	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
+	if cfg.eject.maxFraction > 0 {
+		gate = &ejectGate{backends: set.pool.Backends, fraction: cfg.eject.maxFraction}
+	}
 	bal, err := balancer.New(cfg.policy, set.pool)
 	if err != nil {
 		return nil, nil, err
@@ -219,6 +225,7 @@ func main() {
 	ejectAfter := flag.Int("eject-after", 5, "eject a backend after this many 5xx responses in a row (0 disables)")
 	ejectTime := flag.Duration("eject-time", 5*time.Second, "how long a first ejection lasts; it doubles each time the backend is ejected again before a success")
 	ejectMax := flag.Duration("eject-max-time", time.Minute, "longest ejection")
+	ejectFrac := flag.Float64("eject-max-fraction", 0.5, "largest share of the backends that may be ejected at once (1 for no limit)")
 	redisAddr := flag.String("redis-addr", "", "Redis address for rate limiting, e.g. localhost:6379 (empty disables)")
 	rateLimit := flag.Int("rate-limit", 0, "requests each client may send per -rate-window (0 disables; needs -redis-addr)")
 	rateWindow := flag.Duration("rate-window", time.Second, "length of a rate limit window")
@@ -247,6 +254,9 @@ func main() {
 	if *ejectAfter < 0 || (*ejectAfter > 0 && (*ejectTime <= 0 || *ejectMax < *ejectTime)) {
 		fatal("-eject-after must be >= 0, -eject-time > 0 and -eject-max-time >= -eject-time")
 	}
+	if *ejectFrac <= 0 || *ejectFrac > 1 {
+		fatal("-eject-max-fraction must be above 0 and at most 1")
+	}
 	var limiter *rateLimiter
 	if *rateLimit < 0 || *rateWindow <= 0 {
 		fatal("-rate-limit must be >= 0 and -rate-window > 0")
@@ -268,7 +278,7 @@ func main() {
 	mux, set, err := newMux(backends, config{
 		policy:  *policy,
 		timeout: *timeout,
-		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax},
+		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},
 		retry:   retry,
 		hedge:   hedge,
 		health:  healthConfig{interval: *healthInterval, client: &http.Client{Timeout: *healthTimeout}},
