@@ -118,7 +118,8 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		}
 	}
 	var gate *ejectGate // set below, once the pool exists
-	build := func(u *url.URL) *balancer.Backend {
+	probes := &http.Client{Timeout: cfg.health.timeout}
+	build := func(u *url.URL) target {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = transport
 		p.ErrorHandler = proxyError(u)
@@ -135,7 +136,7 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 			h = e.wrap(h)
 		}
 		b.Handler = m.instrument(u.Redacted(), h)
-		return b
+		return target{backend: b, check: httpCheck(probes, u)}
 	}
 	set := newMembers(build, cfg.health)
 	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
@@ -281,7 +282,7 @@ func main() {
 		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},
 		retry:   retry,
 		hedge:   hedge,
-		health:  healthConfig{interval: *healthInterval, client: &http.Client{Timeout: *healthTimeout}},
+		health:  healthConfig{interval: *healthInterval, timeout: *healthTimeout},
 		limit:   limiter,
 	})
 	if err != nil {

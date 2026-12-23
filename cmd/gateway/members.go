@@ -16,7 +16,7 @@ import (
 // and the ones that registered themselves over the admin port.
 type members struct {
 	pool   *balancer.Pool
-	build  func(u *url.URL) *balancer.Backend
+	build  func(u *url.URL) target
 	drop   func(u *url.URL) // called after a backend is removed; may be nil
 	health healthConfig
 	now    func() time.Time
@@ -25,8 +25,14 @@ type members struct {
 	byURL map[string]*member
 }
 
+// target is a backend and how to check that it is healthy.
+type target struct {
+	backend *balancer.Backend
+	check   healthCheck
+}
+
 type member struct {
-	backend  *balancer.Backend
+	target
 	static   bool      // from -backend
 	lastSeen time.Time // last registration or heartbeat
 	stop     context.CancelFunc
@@ -35,10 +41,10 @@ type member struct {
 // healthConfig says how to probe backends. A zero interval turns probing off.
 type healthConfig struct {
 	interval time.Duration
-	client   *http.Client
+	timeout  time.Duration // for one probe
 }
 
-func newMembers(build func(*url.URL) *balancer.Backend, health healthConfig) *members {
+func newMembers(build func(*url.URL) target, health healthConfig) *members {
 	return &members{
 		pool:   balancer.NewPool(),
 		build:  build,
@@ -59,11 +65,11 @@ func (m *members) add(u *url.URL, static bool) bool {
 		return false
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	mb := &member{backend: m.build(u), static: static, lastSeen: m.now(), stop: stop}
+	mb := &member{target: m.build(u), static: static, lastSeen: m.now(), stop: stop}
 	m.byURL[key] = mb
 	m.pool.Add(mb.backend)
 	if m.health.interval > 0 {
-		go checkHealth(ctx, m.health.client, mb.backend, m.health.interval)
+		go checkHealth(ctx, mb.check, mb.backend, m.health.interval)
 	}
 	return true
 }
