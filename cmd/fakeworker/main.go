@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -85,6 +86,7 @@ func (wk *worker) mux() *http.ServeMux {
 
 func main() {
 	addr := flag.String("addr", ":9000", "listen address")
+	grpcAddr := flag.String("grpc-addr", "", "listen address for the gRPC API (empty disables)")
 	dim := flag.Int("dim", 384, "embedding dimension")
 	delay := flag.Duration("delay", 20*time.Millisecond, "delay before each response (the median for lognormal)")
 	dist := flag.String("delay-dist", "constant", "delay distribution: constant or lognormal")
@@ -120,6 +122,17 @@ func main() {
 		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	if *grpcAddr != "" {
+		ln, err := net.Listen("tcp", *grpcAddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			log.Printf("gRPC listening on %s", *grpcAddr)
+			log.Fatal(wk.grpcServer().Serve(ln))
+		}()
 	}
 
 	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
