@@ -1,5 +1,5 @@
 // Command worker serves sentence embeddings from an ONNX model (all-MiniLM-L6-v2)
-// through ONNX Runtime. It has the same HTTP API as the fake worker. One
+// through ONNX Runtime. It has the same HTTP and gRPC APIs as the fake worker. One
 // goroutine runs the model; requests that arrive while it is busy are queued
 // and run together as one batch, up to -max-batch inputs. With -max-wait, a
 // batch that is not full waits that long for more requests before it runs.
@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -88,11 +89,7 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 	}
 
-	batch := make([][]int64, len(req.Inputs))
-	for i, text := range req.Inputs {
-		batch[i] = wk.tok.Encode(text, maxTokens)
-	}
-	vecs, err := wk.batcher.embed(ctx, batch)
+	vecs, err := wk.embed(ctx, req.Inputs)
 	if errors.Is(err, errQueueFull) || errors.Is(err, errWouldMiss) {
 		// Tells the gateway this worker is busy, not broken: try another one.
 		w.Header().Set("Retry-After", "1")
@@ -115,6 +112,15 @@ func (wk *worker) handleEmbed(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(embedResponse{Embeddings: vecs})
+}
+
+// embed turns texts into vectors through the batching queue.
+func (wk *worker) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	batch := make([][]int64, len(texts))
+	for i, text := range texts {
+		batch[i] = wk.tok.Encode(text, maxTokens)
+	}
+	return wk.batcher.embed(ctx, batch)
 }
 
 // validate returns why inputs can't be served, or "" if they can.
@@ -156,6 +162,7 @@ func libName() string {
 
 func main() {
 	addr := flag.String("addr", ":9000", "listen address")
+	grpcAddr := flag.String("grpc-addr", "", "listen address for the gRPC API (empty disables)")
 	dir := flag.String("model-dir", "models", "folder with model.onnx and vocab.txt")
 	lib := flag.String("ort-lib", "", "path to the ONNX Runtime library (default: "+libName()+" in -model-dir)")
 	threads := flag.Int("threads", 0, "ONNX Runtime threads per run (0 lets it choose)")
@@ -199,6 +206,16 @@ func main() {
 		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if *grpcAddr != "" {
+		ln, err := net.Listen("tcp", *grpcAddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			log.Printf("gRPC listening on %s", *grpcAddr)
+			log.Fatal(wk.grpcServer().Serve(ln))
+		}()
 	}
 	// Registered only once the model is loaded, so the gateway never routes to a
 	// worker that can't answer yet.
