@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt run-worker run-gateway clean
+.PHONY: build test vet fmt proto run-worker run-gateway clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -11,6 +11,10 @@ vet:
 
 fmt:
 	gofmt -l -w .
+
+# Rebuild the Go code after changing worker.proto.
+proto:
+	go run github.com/bufbuild/buf/cmd/buf@v1.76.0 generate internal/workerpb --template internal/workerpb/buf.gen.yaml
 
 run-worker:
 	go run ./cmd/fakeworker -addr :9000

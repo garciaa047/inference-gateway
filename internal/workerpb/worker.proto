@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package worker.v1;
+
+option go_package = "github.com/garciaa047/inference-gateway/internal/workerpb";
+
+// Worker is what a model worker serves to the gateway. The time a request has
+// left travels as the call's own deadline.
+service Worker {
+  // Embed returns one vector per input, in the same order. A worker that is too
+  // busy to answer in time fails with RESOURCE_EXHAUSTED.
+  rpc Embed(EmbedRequest) returns (EmbedResponse);
+}
+
+message EmbedRequest {
+  repeated string inputs = 1;
+}
+
+message EmbedResponse {
+  repeated Embedding embeddings = 1;
+}
+
+message Embedding {
+  repeated float values = 1;
+}
