@@ -208,6 +208,9 @@ func TestParseBackends(t *testing.T) {
 		{in: ",,", wantErr: true},
 		{in: "localhost:9000", wantErr: true},
 		{in: "http://a:1,not a url", wantErr: true},
+		{in: "http://a:1,grpc://b:2", want: []string{"http://a:1", "grpc://b:2"}},
+		{in: "grpc://a", wantErr: true},
+		{in: "ftp://a:1", wantErr: true},
 	}
 	for _, tt := range tests {
 		got, err := parseBackends(tt.in)

@@ -29,6 +29,7 @@ type members struct {
 type target struct {
 	backend *balancer.Backend
 	check   healthCheck
+	close   func() // called when the backend is removed; may be nil
 }
 
 type member struct {
@@ -87,6 +88,9 @@ func (m *members) expire(ttl time.Duration) {
 		delete(m.byURL, key)
 		m.pool.Remove(mb.backend)
 		mb.stop()
+		if mb.close != nil {
+			mb.close()
+		}
 		if m.drop != nil {
 			m.drop(mb.backend.URL)
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/garciaa047/inference-gateway/internal/balancer"
+	"github.com/garciaa047/inference-gateway/internal/workerpb"
 )
 
 // statusClientClosed is the status recorded when the client went away before the
@@ -120,23 +121,33 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 	var gate *ejectGate // set below, once the pool exists
 	probes := &http.Client{Timeout: cfg.health.timeout}
 	build := func(u *url.URL) target {
-		p := httputil.NewSingleHostReverseProxy(u)
-		p.Transport = transport
-		p.ErrorHandler = proxyError(u)
-		direct := p.Director
-		p.Director = func(r *http.Request) {
-			direct(r)
-			setTimeoutHeader(r)
-		}
 		b := &balancer.Backend{URL: u}
-		var h http.Handler = p
+		t := target{backend: b}
+		var h http.Handler
+		if u.Scheme == "grpc" {
+			conn := dialWorker(u)
+			h = &grpcBackend{client: workerpb.NewWorkerClient(conn), fail: proxyError(u)}
+			t.check = grpcCheck(conn, cfg.health.timeout)
+			t.close = func() { conn.Close() }
+		} else {
+			p := httputil.NewSingleHostReverseProxy(u)
+			p.Transport = transport
+			p.ErrorHandler = proxyError(u)
+			direct := p.Director
+			p.Director = func(r *http.Request) {
+				direct(r)
+				setTimeoutHeader(r)
+			}
+			h = p
+			t.check = httpCheck(probes, u)
+		}
 		if cfg.eject.threshold > 0 {
 			e := newEjector(b, cfg.eject)
 			e.gate = gate
 			h = e.wrap(h)
 		}
 		b.Handler = m.instrument(u.Redacted(), h)
-		return target{backend: b, check: httpCheck(probes, u)}
+		return t
 	}
 	set := newMembers(build, cfg.health)
 	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
@@ -201,18 +212,28 @@ func parseBackends(s string) ([]*url.URL, error) {
 	return urls, nil
 }
 
-// parseBackend parses one backend URL.
+// parseBackend parses one backend URL. The scheme says how to talk to it: http
+// or https, or grpc, which needs a port because it has no default one.
 func parseBackend(s string) (*url.URL, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid backend %q: want a URL like http://localhost:9000", s)
+	}
+	switch u.Scheme {
+	case "http", "https":
+	case "grpc":
+		if u.Port() == "" {
+			return nil, fmt.Errorf("invalid backend %q: a grpc:// URL needs a port", s)
+		}
+	default:
+		return nil, fmt.Errorf("invalid backend %q: scheme must be http, https or grpc", s)
 	}
 	return u, nil
 }
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
-	backendFlag := flag.String("backend", "", "comma-separated backend URLs to forward requests to (required without -admin-addr)")
+	backendFlag := flag.String("backend", "", "comma-separated backend URLs, http:// or grpc://, to forward requests to (required without -admin-addr)")
 	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
 	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
