@@ -39,6 +39,10 @@ get 503 with `Retry-After` at once, and so do requests that the queue would hold
 their deadline. Batch size, model time, queue wait and turned-away
 requests are on the worker's `/metrics`.
 
+Both workers also serve the same API over gRPC on a second port when given `-grpc-addr`.
+The service is defined in `internal/workerpb/worker.proto`; run `make proto` after
+changing it.
+
 ### Gateway
 
 Start the gateway in front of the workers. `-backend` takes a comma-separated list of URLs.
@@ -50,6 +54,14 @@ curl localhost:8080/healthz
 curl -X POST localhost:8080/embed -d '{"inputs": ["hello world"]}'
 ```
 
+A `grpc://` URL makes the gateway call that worker over gRPC instead. Clients still send
+JSON over HTTP, and only `POST /embed` works on such a backend:
+
+```
+go run ./cmd/fakeworker -addr :9000 -grpc-addr :9100
+go run ./cmd/gateway -addr :8080 -backend grpc://localhost:9100
+```
+
 Gateway flags:
 
 - `-policy` picks the balancing policy: `round-robin` (default) or `least-conn`.
@@ -58,8 +70,8 @@ Gateway flags:
   in an `X-Timeout-Ms` header, and the worker drops a request whose time ran out while it
   was queued. A client can send the same header to ask for a shorter timeout.
 - `-health-interval` (default `2s`, 0 turns it off) and `-health-timeout` (default `1s`):
-  the gateway probes each backend's `/healthz` and skips backends that fail; with none
-  left it answers 503.
+  the gateway probes each backend's `/healthz` (the standard gRPC health service on
+  `grpc://` backends) and skips backends that fail; with none left it answers 503.
 - `-eject-after` (default 5, 0 turns it off): after that many 5xx responses in a row a
   backend gets no requests for `-eject-time` (default `5s`). Each time it is ejected
   again before a successful request, the time doubles, up to `-eject-max-time` (default
@@ -102,8 +114,8 @@ go run ./cmd/fakeworker -addr :9000 -register http://localhost:8090
 
 A worker sends a heartbeat every `-heartbeat` (default `2s`); the gateway drops a
 registered worker it has not heard from for `-heartbeat-ttl` (default `6s`). Workers
-announce `http://localhost:<port>` unless `-advertise` gives another URL. Backends from
-`-backend` never expire, and both can be used together.
+announce `http://localhost:<port>` unless `-advertise` gives another URL, such as their
+`grpc://` one. Backends from `-backend` never expire, and both can be used together.
 
 ### Docker
 
