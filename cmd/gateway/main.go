@@ -189,7 +189,8 @@ func parseBackend(s string) (*url.URL, error) {
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
-	backendFlag := flag.String("backend", "", "comma-separated backend URLs, http:// or grpc://, to forward requests to (required without -admin-addr)")
+	backendFlag := flag.String("backend", "", "comma-separated backend URLs, http:// or grpc://, to forward requests to (required without -admin-addr or -pools)")
+	poolsFile := flag.String("pools", "", "JSON file with separate backend pools for certain paths (empty for none)")
 	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
 	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
@@ -212,8 +213,8 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
 
-	if *backendFlag == "" && *adminAddr == "" {
-		fatal("-backend is required unless workers register through -admin-addr")
+	if *backendFlag == "" && *adminAddr == "" && *poolsFile == "" {
+		fatal("-backend is required unless workers register through -admin-addr or -pools is set")
 	}
 	if *retries < 0 || *retryBudgetRatio < 0 {
 		fatal("-retries and -retry-budget must be >= 0")
@@ -253,15 +254,23 @@ func main() {
 		}
 	}
 
-	mux, set, err := newMux(backends, config{
-		policy:  *policy,
-		timeout: *timeout,
-		eject:   ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},
-		retry:   retry,
-		hedge:   hedge,
-		health:  healthConfig{interval: *healthInterval, timeout: *healthTimeout},
-		limit:   limiter,
-	})
+	cfg := config{
+		policy:   *policy,
+		timeout:  *timeout,
+		register: *adminAddr != "",
+		eject:    ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},
+		retry:    retry,
+		hedge:    hedge,
+		health:   healthConfig{interval: *healthInterval, timeout: *healthTimeout},
+		limit:    limiter,
+	}
+	if *poolsFile != "" {
+		var err error
+		if cfg.pools, err = loadPools(*poolsFile, cfg, backends); err != nil {
+			fatal(err.Error())
+		}
+	}
+	mux, set, err := newMux(backends, cfg)
 	if err != nil {
 		fatal(err.Error())
 	}
@@ -290,6 +299,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	for _, p := range cfg.pools {
+		slog.Info("pool", "name", p.name, "path", p.path, "backends", fmt.Sprint(p.backends), "policy", p.policy, "timeout", p.timeout)
+	}
 	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "policy", *policy, "timeout", *timeout, "health_interval", *healthInterval)
 	if err := srv.ListenAndServe(); err != nil {
 		fatal(err.Error())
