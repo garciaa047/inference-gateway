@@ -11,7 +11,7 @@ var poolDefaults = config{policy: "round-robin", timeout: 10 * time.Second}
 
 func TestParsePools(t *testing.T) {
 	pools, err := parsePools(strings.NewReader(`[
-		{"name": "llm", "path": "/v1/", "backends": ["http://a:8000", "http://b:8000"], "policy": "least-conn", "timeout": "1m"},
+		{"name": "llm", "path": "/v1/", "backends": ["http://a:8000", "http://b:8000"], "policy": "least-conn", "timeout": "1m", "health_path": "/health"},
 		{"name": "rerank", "path": "/rerank", "backends": ["http://c:9000"]}
 	]`), poolDefaults, nil)
 	if err != nil {
@@ -21,7 +21,7 @@ func TestParsePools(t *testing.T) {
 		t.Fatalf("got %d pools, want 2", len(pools))
 	}
 	llm, rerank := pools[0], pools[1]
-	if llm.name != "llm" || llm.path != "/v1/" || len(llm.backends) != 2 || llm.policy != "least-conn" || llm.timeout != time.Minute {
+	if llm.name != "llm" || llm.path != "/v1/" || len(llm.backends) != 2 || llm.policy != "least-conn" || llm.timeout != time.Minute || llm.health != "/health" {
 		t.Errorf("llm pool = %+v", llm)
 	}
 	if rerank.policy != "round-robin" || rerank.timeout != 10*time.Second {
@@ -45,6 +45,7 @@ func TestParsePoolsRejects(t *testing.T) {
 		"bad policy":       `[{"name":"a","path":"/a","backends":["http://a:1"],"policy":"random"}]`,
 		"bad timeout":      `[{"name":"a","path":"/a","backends":["http://a:1"],"timeout":"10"}]`,
 		"negative timeout": `[{"name":"a","path":"/a","backends":["http://a:1"],"timeout":"-1s"}]`,
+		"bad health path":  `[{"name":"a","path":"/a","backends":["http://a:1"],"health_path":"health"}]`,
 		"same name":        `[{"name":"a","path":"/a","backends":["http://a:1"]},{"name":"a","path":"/b","backends":["http://b:1"]}]`,
 		"same path":        `[{"name":"a","path":"/a","backends":["http://a:1"]},{"name":"b","path":"/a","backends":["http://b:1"]}]`,
 		"shared backend":   `[{"name":"a","path":"/a","backends":["http://a:1"]},{"name":"b","path":"/b","backends":["http://a:1"]}]`,

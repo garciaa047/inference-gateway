@@ -50,9 +50,9 @@ type statusError int
 
 func (e statusError) Error() string { return "health check returned " + http.StatusText(int(e)) }
 
-// httpCheck probes an HTTP backend: GET /healthz has to answer 200.
-func httpCheck(client *http.Client, u *url.URL) healthCheck {
-	endpoint := u.JoinPath("healthz").String()
+// httpCheck probes an HTTP backend: GET path has to answer 200.
+func httpCheck(client *http.Client, u *url.URL, path string) healthCheck {
+	endpoint := u.JoinPath(path).String()
 	return func(ctx context.Context) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {

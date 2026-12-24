@@ -43,6 +43,7 @@ type member struct {
 type healthConfig struct {
 	interval time.Duration
 	timeout  time.Duration // for one probe
+	path     string        // what to GET on HTTP backends; empty means /healthz
 }
 
 func newMembers(build func(*url.URL) target, health healthConfig) *members {

@@ -96,3 +96,29 @@ func TestPoolsKeepTheirOwnRetryBudget(t *testing.T) {
 		t.Error("pool should not hedge")
 	}
 }
+
+func TestPoolHealthPath(t *testing.T) {
+	probed := make(chan string, 16)
+	llm, _ := countingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case probed <- r.URL.Path:
+		default:
+		}
+	})
+	_, _, err := newMux(nil, config{
+		policy: "round-robin",
+		health: healthConfig{interval: time.Hour, timeout: time.Second},
+		pools:  []poolConfig{{name: "llm", path: "/v1/", backends: []*url.URL{llm}, policy: "round-robin", health: "/health"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case path := <-probed:
+		if path != "/health" {
+			t.Errorf("probed %s, want /health", path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("backend was never probed")
+	}
+}

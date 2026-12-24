@@ -19,6 +19,7 @@ type poolConfig struct {
 	backends []*url.URL
 	policy   string
 	timeout  time.Duration // per request, 0 for none
+	health   string        // path of the health check, empty for /healthz
 }
 
 // apply returns the gateway's settings with the pool's own in their place. The
@@ -28,6 +29,7 @@ type poolConfig struct {
 func (p poolConfig) apply(cfg config) config {
 	cfg.policy = p.policy
 	cfg.timeout = p.timeout
+	cfg.health.path = p.health
 	if cfg.retry.budget != nil {
 		cfg.retry.budget = newRetryBudget(cfg.retry.budget.ratio)
 	}
@@ -46,6 +48,10 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 
 	var gate *ejectGate // set below, once the pool exists
 	probes := &http.Client{Timeout: cfg.health.timeout}
+	healthPath := cfg.health.path
+	if healthPath == "" {
+		healthPath = "/healthz"
+	}
 	build := func(u *url.URL) target {
 		b := &balancer.Backend{URL: u}
 		t := target{backend: b}
@@ -65,7 +71,7 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 				setTimeoutHeader(r)
 			}
 			h = p
-			t.check = httpCheck(probes, u)
+			t.check = httpCheck(probes, u, healthPath)
 		}
 		if cfg.eject.threshold > 0 {
 			e := newEjector(b, cfg.eject)

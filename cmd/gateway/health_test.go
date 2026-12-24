@@ -31,7 +31,7 @@ func flakyBackend(t *testing.T, up *atomic.Bool) *balancer.Backend {
 func TestProbeMarksBackendDownAndUp(t *testing.T) {
 	var up atomic.Bool
 	b := flakyBackend(t, &up)
-	check := httpCheck(&http.Client{Timeout: time.Second}, b.URL)
+	check := httpCheck(&http.Client{Timeout: time.Second}, b.URL, "/healthz")
 	ctx := context.Background()
 
 	probe(ctx, check, b)
@@ -51,7 +51,7 @@ func TestProbeMarksUnreachableBackendDown(t *testing.T) {
 	srv.Close()
 	b := &balancer.Backend{URL: u}
 
-	probe(context.Background(), httpCheck(&http.Client{Timeout: time.Second}, u), b)
+	probe(context.Background(), httpCheck(&http.Client{Timeout: time.Second}, u, "/healthz"), b)
 	if b.Healthy() {
 		t.Fatal("unreachable backend is still healthy")
 	}
@@ -67,7 +67,7 @@ func TestProbeTimesOut(t *testing.T) {
 	u, _ := url.Parse(srv.URL)
 	b := &balancer.Backend{URL: u}
 
-	probe(context.Background(), httpCheck(&http.Client{Timeout: 20 * time.Millisecond}, u), b)
+	probe(context.Background(), httpCheck(&http.Client{Timeout: 20 * time.Millisecond}, u, "/healthz"), b)
 	if b.Healthy() {
 		t.Fatal("backend that never answered is still healthy")
 	}
@@ -80,7 +80,7 @@ func TestCheckHealthLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		checkHealth(ctx, httpCheck(&http.Client{Timeout: time.Second}, b.URL), b, 5*time.Millisecond)
+		checkHealth(ctx, httpCheck(&http.Client{Timeout: time.Second}, b.URL, "/healthz"), b, 5*time.Millisecond)
 		close(done)
 	}()
 

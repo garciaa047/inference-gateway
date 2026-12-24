@@ -21,6 +21,7 @@ type poolEntry struct {
 	Backends []string `json:"backends"`
 	Policy   string   `json:"policy"`
 	Timeout  string   `json:"timeout"`
+	Health   string   `json:"health_path"` // default /healthz
 }
 
 // loadPools reads the pools in a JSON file. The default pool's backends are
@@ -82,13 +83,16 @@ func parsePools(r io.Reader, defaults config, defaultBackends []*url.URL) ([]poo
 
 // config checks the entry and fills in what it leaves out.
 func (e poolEntry) config(defaults config) (poolConfig, error) {
-	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout}
+	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health}
 	// Spaces and braces have a meaning in ServeMux patterns.
 	if !strings.HasPrefix(e.Path, "/") || strings.ContainsAny(e.Path, " \t{}") {
 		return p, fmt.Errorf("invalid path %q: want one like /v1/completions, or /v1/ for everything below it", e.Path)
 	}
 	if e.Path == "/" {
 		return p, errors.New("path / is the default pool, set it up with -backend")
+	}
+	if e.Health != "" && !strings.HasPrefix(e.Health, "/") {
+		return p, fmt.Errorf("invalid health_path %q: want one like /health", e.Health)
 	}
 	var err error
 	if p.backends, err = parseBackends(strings.Join(e.Backends, ",")); err != nil {
