@@ -95,10 +95,14 @@ type config struct {
 	hedge   hedgeConfig
 	health  healthConfig
 	limit   *rateLimiter // nil when rate limiting is off
+
+	pools    []poolConfig // pools for certain paths, next to the default one
+	register bool         // workers may join the default pool by registering
 }
 
-// newMux builds the gateway handler and the backend set, starting with the
-// static backends in urls.
+// newMux builds the gateway handler. Paths that belong to one of cfg.pools go to
+// that pool's backends, all others to the default pool, which starts with the
+// static backends in urls. It also returns the default pool's backend set.
 func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 0 // no limit across backends
@@ -110,9 +114,13 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 			m.hedges.WithLabelValues(result)
 		}
 	}
-	proxied, set, err := newPool(urls, cfg, transport, m)
-	if err != nil {
-		return nil, nil, err
+	limited := func(h http.Handler) http.Handler { return h }
+	if cfg.limit != nil {
+		cfg.limit.results = m.limited
+		for _, result := range []string{"allowed", "limited", "error"} {
+			m.limited.WithLabelValues(result)
+		}
+		limited = cfg.limit.wrap
 	}
 
 	mux := http.NewServeMux()
@@ -121,14 +129,22 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		w.Write([]byte("ok\n"))
 	})
 	mux.Handle("GET /metrics", m.handler())
-	if cfg.limit != nil {
-		cfg.limit.results = m.limited
-		for _, result := range []string{"allowed", "limited", "error"} {
-			m.limited.WithLabelValues(result)
+	for _, p := range cfg.pools {
+		h, _, err := newPool(p.backends, p.apply(cfg), transport, m)
+		if err != nil {
+			return nil, nil, fmt.Errorf("pool %s: %w", p.name, err)
 		}
-		proxied = cfg.limit.wrap(proxied)
+		mux.Handle(p.path, limited(h))
 	}
-	mux.Handle("/", proxied)
+	h, set, err := newPool(urls, cfg, transport, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	// With pools given and nothing that could ever be in the default one, other
+	// paths are unknown (404) rather than unavailable (503).
+	if len(cfg.pools) == 0 || len(urls) > 0 || cfg.register {
+		mux.Handle("/", limited(h))
+	}
 	return mux, set, nil
 }
 

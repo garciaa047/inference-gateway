@@ -5,10 +5,35 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"github.com/garciaa047/inference-gateway/internal/balancer"
 	"github.com/garciaa047/inference-gateway/internal/workerpb"
 )
+
+// poolConfig is a pool of backends that serves one path of the API, usually all
+// the workers of one model.
+type poolConfig struct {
+	name     string
+	path     string // as in http.ServeMux: ending in / it covers everything below
+	backends []*url.URL
+	policy   string
+	timeout  time.Duration // per request, 0 for none
+}
+
+// apply returns the gateway's settings with the pool's own in their place. The
+// pool gets its own retry budget, so failures in one pool can't use up the
+// retries of another. Hedging stays off: it holds back the whole response, which
+// would defeat streaming.
+func (p poolConfig) apply(cfg config) config {
+	cfg.policy = p.policy
+	cfg.timeout = p.timeout
+	if cfg.retry.budget != nil {
+		cfg.retry.budget = newRetryBudget(cfg.retry.budget.ratio)
+	}
+	cfg.hedge = hedgeConfig{}
+	return cfg
+}
 
 // newPool builds a set of backends, starting with urls, and the handler that
 // forwards requests to them. Health, ejection and the balancer's state belong to
