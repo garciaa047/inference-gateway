@@ -3,6 +3,7 @@ package balancer
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"sync"
@@ -137,8 +138,10 @@ func New(policy string, pool *Pool) (Balancer, error) {
 		return &RoundRobin{pool: pool}, nil
 	case "least-conn":
 		return &LeastConn{pool: pool}, nil
+	case "p2c":
+		return &PowerOfTwo{pool: pool}, nil
 	}
-	return nil, fmt.Errorf("unknown policy %q: want round-robin or least-conn", policy)
+	return nil, fmt.Errorf("unknown policy %q: want round-robin, least-conn or p2c", policy)
 }
 
 // RoundRobin hands out backends in turn.
@@ -179,4 +182,54 @@ func (lc *LeastConn) Pick(skip ...*Backend) *Backend {
 		}
 	}
 	return best
+}
+
+// PowerOfTwo draws two backends at random and picks the one with fewer requests
+// in flight. That spreads load almost as evenly as LeastConn, but a pick looks at
+// two backends instead of all of them, and requests arriving together don't all
+// go to the one backend that is least busy at that moment.
+type PowerOfTwo struct {
+	pool *Pool
+}
+
+func (p *PowerOfTwo) Pick(skip ...*Backend) *Backend {
+	backends := p.pool.Backends()
+	a := draw(backends, skip, nil)
+	if a == nil {
+		return nil
+	}
+	if b := draw(backends, skip, a); b != nil && b.InFlight() < a.InFlight() {
+		return b
+	}
+	return a
+}
+
+// drawTries is how many random draws are made before looking at every backend.
+const drawTries = 4
+
+// draw returns a random usable backend other than not, or nil when there is none.
+// Each usable backend is equally likely.
+func draw(backends, skip []*Backend, not *Backend) *Backend {
+	if len(backends) == 0 {
+		return nil
+	}
+	for i := 0; i < drawTries; i++ {
+		if b := backends[rand.IntN(len(backends))]; b != not && usable(b, skip) {
+			return b
+		}
+	}
+	// Few backends are usable, or none. Go through them all and keep the nth one
+	// found with chance 1/n.
+	var picked *Backend
+	n := 0
+	for _, b := range backends {
+		if b == not || !usable(b, skip) {
+			continue
+		}
+		n++
+		if rand.IntN(n) == 0 {
+			picked = b
+		}
+	}
+	return picked
 }

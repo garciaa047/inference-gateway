@@ -64,7 +64,8 @@ go run ./cmd/gateway -addr :8080 -backend grpc://localhost:9100
 
 Gateway flags:
 
-- `-policy` picks the balancing policy: `round-robin` (default) or `least-conn`.
+- `-policy` picks the balancing policy: `round-robin` (default), `least-conn` or
+  `p2c` (draws two backends at random and takes the one with fewer requests in flight).
 - `-timeout` sets the upstream timeout per request (default `10s`). A backend that times
   out gets a 504, one that can't be reached a 502. The time left is sent to the backend
   in an `X-Timeout-Ms` header, and the worker drops a request whose time ran out while it

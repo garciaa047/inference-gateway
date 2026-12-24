@@ -197,7 +197,7 @@ func main() {
 	poolsFile := flag.String("pools", "", "JSON file with separate backend pools for certain paths (empty for none)")
 	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
 	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
-	policy := flag.String("policy", "round-robin", "balancing policy: round-robin or least-conn")
+	policy := flag.String("policy", "round-robin", "balancing policy: round-robin, least-conn or p2c (the less busy of two random backends)")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
 	retryBudgetRatio := flag.Float64("retry-budget", 0.2, "retries allowed as a fraction of requests, on top of a reserve of 10 (0 = no limit)")
