@@ -7,14 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"strings"
 	"time"
-
-	"github.com/garciaa047/inference-gateway/internal/balancer"
-	"github.com/garciaa047/inference-gateway/internal/workerpb"
 )
 
 // statusClientClosed is the status recorded when the client went away before the
@@ -109,57 +105,14 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 	transport.MaxIdleConnsPerHost = maxIdlePerBackend
 
 	m := newMetrics()
-	retry := cfg.retry
-	retry.retries = m.retries
-	hedge := cfg.hedge
-	hedge.hedges = m.hedges
-	if hedge.after > 0 {
+	if cfg.hedge.after > 0 {
 		for _, result := range []string{"sent", "won", "budget_exhausted"} {
 			m.hedges.WithLabelValues(result)
 		}
 	}
-	var gate *ejectGate // set below, once the pool exists
-	probes := &http.Client{Timeout: cfg.health.timeout}
-	build := func(u *url.URL) target {
-		b := &balancer.Backend{URL: u}
-		t := target{backend: b}
-		var h http.Handler
-		if u.Scheme == "grpc" {
-			conn := dialWorker(u)
-			h = &grpcBackend{client: workerpb.NewWorkerClient(conn), fail: proxyError(u)}
-			t.check = grpcCheck(conn, cfg.health.timeout)
-			t.close = func() { conn.Close() }
-		} else {
-			p := httputil.NewSingleHostReverseProxy(u)
-			p.Transport = transport
-			p.ErrorHandler = proxyError(u)
-			direct := p.Director
-			p.Director = func(r *http.Request) {
-				direct(r)
-				setTimeoutHeader(r)
-			}
-			h = p
-			t.check = httpCheck(probes, u)
-		}
-		if cfg.eject.threshold > 0 {
-			e := newEjector(b, cfg.eject)
-			e.gate = gate
-			h = e.wrap(h)
-		}
-		b.Handler = m.instrument(u.Redacted(), h)
-		return t
-	}
-	set := newMembers(build, cfg.health)
-	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
-	if cfg.eject.maxFraction > 0 {
-		gate = &ejectGate{backends: set.pool.Backends, fraction: cfg.eject.maxFraction}
-	}
-	bal, err := balancer.New(cfg.policy, set.pool)
+	proxied, set, err := newPool(urls, cfg, transport, m)
 	if err != nil {
 		return nil, nil, err
-	}
-	for _, u := range urls {
-		set.add(u, true)
 	}
 
 	mux := http.NewServeMux()
@@ -168,19 +121,6 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		w.Write([]byte("ok\n"))
 	})
 	mux.Handle("GET /metrics", m.handler())
-	var proxied http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		timeout, err := requestTimeout(r, cfg.timeout)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if timeout > 0 {
-			ctx, cancel := context.WithTimeout(r.Context(), timeout)
-			defer cancel()
-			r = r.WithContext(ctx)
-		}
-		forward(w, r, bal, retry, hedge)
-	})
 	if cfg.limit != nil {
 		cfg.limit.results = m.limited
 		for _, result := range []string{"allowed", "limited", "error"} {
