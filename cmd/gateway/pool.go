@@ -20,6 +20,8 @@ type poolConfig struct {
 	policy   string
 	timeout  time.Duration // per request, 0 for none
 	health   string        // path of the health check, empty for /healthz
+
+	maxInFlight int // requests served at once, 0 for no limit
 }
 
 // apply returns the gateway's settings with the pool's own in their place. The

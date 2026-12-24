@@ -16,12 +16,13 @@ import (
 // poolEntry is one pool as written in the -pools file. Settings left out are
 // taken from the gateway's flags.
 type poolEntry struct {
-	Name     string   `json:"name"`
-	Path     string   `json:"path"`
-	Backends []string `json:"backends"`
-	Policy   string   `json:"policy"`
-	Timeout  string   `json:"timeout"`
-	Health   string   `json:"health_path"` // default /healthz
+	Name        string   `json:"name"`
+	Path        string   `json:"path"`
+	Backends    []string `json:"backends"`
+	Policy      string   `json:"policy"`
+	Timeout     string   `json:"timeout"`
+	Health      string   `json:"health_path"`   // default /healthz
+	MaxInFlight int      `json:"max_in_flight"` // default no limit
 }
 
 // loadPools reads the pools in a JSON file. The default pool's backends are
@@ -83,7 +84,7 @@ func parsePools(r io.Reader, defaults config, defaultBackends []*url.URL) ([]poo
 
 // config checks the entry and fills in what it leaves out.
 func (e poolEntry) config(defaults config) (poolConfig, error) {
-	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health}
+	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health, maxInFlight: e.MaxInFlight}
 	// Spaces and braces have a meaning in ServeMux patterns.
 	if !strings.HasPrefix(e.Path, "/") || strings.ContainsAny(e.Path, " \t{}") {
 		return p, fmt.Errorf("invalid path %q: want one like /v1/completions, or /v1/ for everything below it", e.Path)
@@ -93,6 +94,9 @@ func (e poolEntry) config(defaults config) (poolConfig, error) {
 	}
 	if e.Health != "" && !strings.HasPrefix(e.Health, "/") {
 		return p, fmt.Errorf("invalid health_path %q: want one like /health", e.Health)
+	}
+	if e.MaxInFlight < 0 {
+		return p, errors.New("max_in_flight must be >= 0")
 	}
 	var err error
 	if p.backends, err = parseBackends(strings.Join(e.Backends, ",")); err != nil {

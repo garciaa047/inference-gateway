@@ -134,6 +134,10 @@ func newMux(urls []*url.URL, cfg config) (*http.ServeMux, *members, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("pool %s: %w", p.name, err)
 		}
+		if p.maxInFlight > 0 {
+			a := &admission{limit: int64(p.maxInFlight), rejected: m.rejected.WithLabelValues(p.name)}
+			h = a.wrap(h)
+		}
 		mux.Handle(p.path, limited(h))
 	}
 	h, set, err := newPool(urls, cfg, transport, m)
@@ -300,7 +304,7 @@ func main() {
 	}
 
 	for _, p := range cfg.pools {
-		slog.Info("pool", "name", p.name, "path", p.path, "backends", fmt.Sprint(p.backends), "policy", p.policy, "timeout", p.timeout)
+		slog.Info("pool", "name", p.name, "path", p.path, "backends", fmt.Sprint(p.backends), "policy", p.policy, "timeout", p.timeout, "max_in_flight", p.maxInFlight)
 	}
 	slog.Info("gateway listening", "addr", *addr, "backends", fmt.Sprint(backends), "policy", *policy, "timeout", *timeout, "health_interval", *healthInterval)
 	if err := srv.ListenAndServe(); err != nil {

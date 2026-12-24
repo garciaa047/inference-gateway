@@ -20,6 +20,7 @@ type metrics struct {
 	retries  *prometheus.CounterVec
 	limited  *prometheus.CounterVec
 	hedges   *prometheus.CounterVec
+	rejected *prometheus.CounterVec
 }
 
 func newMetrics() *metrics {
@@ -52,6 +53,10 @@ func newMetrics() *metrics {
 		Name: "gateway_hedges_total",
 		Help: "Hedged requests: sent to a second backend, won (the hedge answered first), or denied by the hedge budget.",
 	}, []string{"result"})
+	m.rejected = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "gateway_pool_rejected_total",
+		Help: "Requests turned away because their pool had too many in flight.",
+	}, []string{"pool"})
 	m.retries.WithLabelValues("sent")
 	m.retries.WithLabelValues("budget_exhausted")
 	m.registry.MustRegister(
@@ -61,6 +66,7 @@ func newMetrics() *metrics {
 		m.retries,
 		m.limited,
 		m.hedges,
+		m.rejected,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
