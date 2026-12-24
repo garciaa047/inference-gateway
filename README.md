@@ -89,6 +89,34 @@ Gateway flags:
 Prometheus metrics are served on `/metrics`. Retries and hedges show up there as
 `gateway_retries_total` and `gateway_hedges_total`.
 
+### Backend pools
+
+To serve several models, give each its own workers with `-pools` and a JSON file. Requests
+to a pool's path go to that pool only; everything else goes to the `-backend` workers:
+
+```json
+[
+  {
+    "name": "llm",
+    "path": "/v1/",
+    "backends": ["http://localhost:8001", "http://localhost:8002"],
+    "policy": "least-conn",
+    "timeout": "60s",
+    "health_path": "/health",
+    "max_in_flight": 256
+  }
+]
+```
+
+```
+go run ./cmd/gateway -backend http://localhost:9000 -pools pools.json
+```
+
+A path ending in `/` covers everything below it. `policy` and `timeout` default to the
+flags, `health_path` to `/healthz`. Over `max_in_flight` (default no limit) requests get
+503 with `Retry-After`, counted in `gateway_pool_rejected_total`. Streamed responses are
+passed on as they arrive. Hedging applies only to the `-backend` workers.
+
 ### Rate limiting
 
 To limit how fast each client can send, point the gateway at Redis and set a limit:
