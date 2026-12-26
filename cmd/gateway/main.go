@@ -90,6 +90,7 @@ const maxIdlePerBackend = 1024
 type config struct {
 	policy  string        // balancing policy name
 	prefix  int           // how much of the prompt the prefix-hash policy looks at, in bytes
+	load    float64       // load factor of the prefix-hash policy, 0 for no bound
 	timeout time.Duration // upstream timeout per request, 0 for none
 	eject   ejectConfig
 	retry   retryConfig
@@ -200,6 +201,7 @@ func main() {
 	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
 	policy := flag.String("policy", "round-robin", "balancing policy: round-robin, least-conn, p2c (the less busy of two random backends) or prefix-hash (prompts that start the same go to the same backend)")
 	prefixBytes := flag.Int("prefix-bytes", 256, "how many bytes at the start of a prompt the prefix-hash policy compares")
+	loadFactor := flag.Float64("load-factor", 1.25, "with prefix-hash, how many times the average number of requests in flight one backend may have before others take its requests (0 for no bound)")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
 	retryBudgetRatio := flag.Float64("retry-budget", 0.2, "retries allowed as a fraction of requests, on top of a reserve of 10 (0 = no limit)")
@@ -224,6 +226,9 @@ func main() {
 	}
 	if *prefixBytes < 1 {
 		fatal("-prefix-bytes must be at least 1")
+	}
+	if !validLoadFactor(*loadFactor) {
+		fatal("-load-factor must be 0 or at least 1")
 	}
 	if *retries < 0 || *retryBudgetRatio < 0 {
 		fatal("-retries and -retry-budget must be >= 0")
@@ -266,6 +271,7 @@ func main() {
 	cfg := config{
 		policy:   *policy,
 		prefix:   *prefixBytes,
+		load:     *loadFactor,
 		timeout:  *timeout,
 		register: *adminAddr != "",
 		eject:    ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},

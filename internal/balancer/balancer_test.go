@@ -20,15 +20,15 @@ func newBackends(n int) []*Backend {
 func TestNew(t *testing.T) {
 	bs := newBackends(2)
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
-		if _, err := New(policy, NewPool(bs...)); err != nil {
+		if _, err := New(policy, NewPool(bs...), 1.25); err != nil {
 			t.Errorf("New(%q): %v", policy, err)
 		}
 	}
-	if _, err := New("random", NewPool(bs...)); err == nil {
+	if _, err := New("random", NewPool(bs...), 1.25); err == nil {
 		t.Error("New with unknown policy: want error")
 	}
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
-		bal, err := New(policy, NewPool())
+		bal, err := New(policy, NewPool(), 1.25)
 		if err != nil {
 			t.Fatalf("New(%q) with an empty pool: %v", policy, err)
 		}
@@ -124,7 +124,7 @@ func TestPoliciesSkipDownBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(3)
 		bs[1].SetHealthy(false)
-		bal, _ := New(policy, NewPool(bs...))
+		bal, _ := New(policy, NewPool(bs...), 1.25)
 		for i := 0; i < 6; i++ {
 			if got := bal.Pick(0); got == bs[1] {
 				t.Fatalf("%s picked a down backend", policy)
@@ -177,7 +177,7 @@ func TestPoliciesSkipEjectedBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(2)
 		bs[0].EjectUntil(time.Now().Add(time.Hour))
-		bal, _ := New(policy, NewPool(bs...))
+		bal, _ := New(policy, NewPool(bs...), 1.25)
 		for i := 0; i < 4; i++ {
 			if got := bal.Pick(0); got != bs[1] {
 				t.Fatalf("%s picked an ejected backend", policy)
@@ -190,7 +190,7 @@ func TestPoliciesSkipGivenBackends(t *testing.T) {
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(3)
 		bs[1].inflight.Store(5) // least-conn would pick bs[0] or bs[2] first
-		bal, _ := New(policy, NewPool(bs...))
+		bal, _ := New(policy, NewPool(bs...), 1.25)
 		for i := 0; i < 6; i++ {
 			if got := bal.Pick(0, bs[0], bs[2]); got != bs[1] {
 				t.Fatalf("%s: picked a skipped backend", policy)
@@ -226,7 +226,7 @@ func TestPoolChangesWhilePicking(t *testing.T) {
 	bs := newBackends(4)
 	pool := NewPool(bs[:2]...)
 	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
-		bal, _ := New(policy, pool)
+		bal, _ := New(policy, pool, 1.25)
 		var wg sync.WaitGroup
 		for g := 0; g < 4; g++ {
 			wg.Add(1)

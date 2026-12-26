@@ -21,8 +21,9 @@ type poolConfig struct {
 	timeout  time.Duration // per request, 0 for none
 	health   string        // path of the health check, empty for /healthz
 
-	prefixBytes int // for the prefix-hash policy
-	maxInFlight int // requests served at once, 0 for no limit
+	prefixBytes int     // for the prefix-hash policy
+	loadFactor  float64 // for the prefix-hash policy
+	maxInFlight int     // requests served at once, 0 for no limit
 }
 
 // apply returns the gateway's settings with the pool's own in their place. The
@@ -32,6 +33,7 @@ type poolConfig struct {
 func (p poolConfig) apply(cfg config) config {
 	cfg.policy = p.policy
 	cfg.prefix = p.prefixBytes
+	cfg.load = p.loadFactor
 	cfg.timeout = p.timeout
 	cfg.health.path = p.health
 	if cfg.retry.budget != nil {
@@ -90,7 +92,7 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 	if cfg.eject.maxFraction > 0 {
 		gate = &ejectGate{backends: set.pool.Backends, fraction: cfg.eject.maxFraction}
 	}
-	bal, err := balancer.New(cfg.policy, set.pool)
+	bal, err := balancer.New(cfg.policy, set.pool, cfg.load)
 	if err != nil {
 		return nil, nil, err
 	}

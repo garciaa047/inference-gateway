@@ -133,8 +133,9 @@ func (p *Pool) Remove(b *Backend) bool {
 }
 
 // New returns the balancer for the named policy, picking from pool. The pool
-// may start empty.
-func New(policy string, pool *Pool) (Balancer, error) {
+// may start empty. loadFactor is for prefix-hash: how many times the average load
+// one backend may take, or 0 for no bound.
+func New(policy string, pool *Pool, loadFactor float64) (Balancer, error) {
 	switch policy {
 	case "round-robin":
 		return &RoundRobin{pool: pool}, nil
@@ -143,7 +144,7 @@ func New(policy string, pool *Pool) (Balancer, error) {
 	case "p2c":
 		return &PowerOfTwo{pool: pool}, nil
 	case "prefix-hash":
-		return &ConsistentHash{pool: pool}, nil
+		return &ConsistentHash{pool: pool, loadFactor: loadFactor}, nil
 	}
 	return nil, fmt.Errorf("unknown policy %q: want round-robin, least-conn, p2c or prefix-hash", policy)
 }

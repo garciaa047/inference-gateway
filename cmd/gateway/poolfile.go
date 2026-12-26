@@ -21,6 +21,7 @@ type poolEntry struct {
 	Backends    []string `json:"backends"`
 	Policy      string   `json:"policy"`
 	PrefixBytes int      `json:"prefix_bytes"`
+	LoadFactor  *float64 `json:"load_factor"` // a pointer because 0 is a setting
 	Timeout     string   `json:"timeout"`
 	Health      string   `json:"health_path"`   // default /healthz
 	MaxInFlight int      `json:"max_in_flight"` // default no limit
@@ -85,7 +86,7 @@ func parsePools(r io.Reader, defaults config, defaultBackends []*url.URL) ([]poo
 
 // config checks the entry and fills in what it leaves out.
 func (e poolEntry) config(defaults config) (poolConfig, error) {
-	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health, prefixBytes: defaults.prefix, maxInFlight: e.MaxInFlight}
+	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health, prefixBytes: defaults.prefix, loadFactor: defaults.load, maxInFlight: e.MaxInFlight}
 	// Spaces and braces have a meaning in ServeMux patterns.
 	if !strings.HasPrefix(e.Path, "/") || strings.ContainsAny(e.Path, " \t{}") {
 		return p, fmt.Errorf("invalid path %q: want one like /v1/completions, or /v1/ for everything below it", e.Path)
@@ -105,6 +106,12 @@ func (e poolEntry) config(defaults config) (poolConfig, error) {
 	if e.PrefixBytes > 0 {
 		p.prefixBytes = e.PrefixBytes
 	}
+	if e.LoadFactor != nil {
+		p.loadFactor = *e.LoadFactor
+	}
+	if !validLoadFactor(p.loadFactor) {
+		return p, errors.New("load_factor must be 0 or at least 1")
+	}
 	var err error
 	if p.backends, err = parseBackends(strings.Join(e.Backends, ",")); err != nil {
 		return p, err
@@ -112,7 +119,7 @@ func (e poolEntry) config(defaults config) (poolConfig, error) {
 	if e.Policy != "" {
 		p.policy = e.Policy
 	}
-	if _, err := balancer.New(p.policy, balancer.NewPool()); err != nil {
+	if _, err := balancer.New(p.policy, balancer.NewPool(), p.loadFactor); err != nil {
 		return p, err
 	}
 	if e.Timeout != "" {

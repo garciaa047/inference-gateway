@@ -2,12 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 
 	"github.com/garciaa047/inference-gateway/internal/balancer"
 )
 
 // prefixPolicy is the balancing policy that needs a key from the request body.
 const prefixPolicy = "prefix-hash"
+
+// validLoadFactor reports whether f can bound the load of a backend. Below 1 the
+// backends together could not hold all requests; 0 turns the bound off.
+func validLoadFactor(f float64) bool {
+	return f == 0 || f >= 1 && !math.IsInf(f, 0)
+}
 
 // prefixKey returns the balancing key for a completion request: a hash of the
 // first n bytes of its prompt, or of its messages for chat. LLM workers keep the

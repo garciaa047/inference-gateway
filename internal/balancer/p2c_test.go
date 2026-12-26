@@ -63,15 +63,16 @@ func TestPowerOfTwoWithFewBackendsUp(t *testing.T) {
 
 func BenchmarkPick(b *testing.B) {
 	for _, n := range []int{3, 20, 200} {
-		for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
-			bal, err := New(policy, NewPool(newBackends(n)...))
+		for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
+			bal, err := New(policy, NewPool(newBackends(n)...), 1.25)
 			if err != nil {
 				b.Fatal(err)
 			}
 			b.Run(fmt.Sprintf("%s/%d", policy, n), func(b *testing.B) {
+				key := testKey(1)
 				b.RunParallel(func(pb *testing.PB) {
 					for pb.Next() {
-						bal.Pick(0)
+						bal.Pick(key)
 					}
 				})
 			})
