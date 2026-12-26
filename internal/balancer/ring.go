@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,9 +20,15 @@ const ringPoints = 128
 // or after it. When a backend is down or skipped its keys move to the backends that
 // follow it, and all other keys stay where they are. Requests without a key are
 // spread like PowerOfTwo does.
+//
+// Some keys get far more requests than others, so a backend may hold at most
+// loadFactor times the average number of requests in flight. Past that its keys
+// overflow to the backends that follow it ("Consistent Hashing with Bounded Loads",
+// Mirrokni et al.).
 type ConsistentHash struct {
-	pool    *Pool
-	current atomic.Pointer[ring]
+	pool       *Pool
+	loadFactor float64 // at least 1, or 0 for no bound
+	current    atomic.Pointer[ring]
 }
 
 // ring is the hash ring for one snapshot of the pool.
@@ -39,14 +46,46 @@ func (c *ConsistentHash) Pick(key uint64, skip ...*Backend) *Backend {
 	if key == 0 {
 		return (&PowerOfTwo{pool: c.pool}).Pick(0, skip...)
 	}
-	points := c.ring().points
+	r := c.ring()
+	limit := int64(math.MaxInt64)
+	if c.loadFactor > 0 {
+		limit = c.limit(*r.list, skip)
+	}
+	points := r.points
 	start := sort.Search(len(points), func(i int) bool { return points[i].hash >= key })
+	var full *Backend
 	for i := range points {
-		if b := points[(start+i)%len(points)].backend; usable(b, skip) {
+		b := points[(start+i)%len(points)].backend
+		if !usable(b, skip) {
+			continue
+		}
+		if b.InFlight() < limit {
 			return b
 		}
+		if full == nil {
+			full = b
+		}
 	}
-	return nil
+	// Some backend was below the limit when it was computed, but requests that came
+	// in since may have filled it. Then the key's own backend takes the request.
+	return full
+}
+
+// limit returns how many requests one backend may have in flight, counting the one
+// being placed. Only usable backends count, so when some are down the others may
+// take their load.
+func (c *ConsistentHash) limit(backends, skip []*Backend) int64 {
+	total, n := int64(1), 0
+	for _, b := range backends {
+		if usable(b, skip) {
+			total += b.InFlight()
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return int64(math.Ceil(c.loadFactor * float64(total) / float64(n)))
 }
 
 // ring returns the ring for the backends in the pool now, building it if the pool

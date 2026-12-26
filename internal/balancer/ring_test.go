@@ -76,3 +76,56 @@ func TestConsistentHashWithoutKeyPicksLessBusy(t *testing.T) {
 		}
 	}
 }
+
+func TestConsistentHashOverflowsFullBackend(t *testing.T) {
+	bs := newBackends(4)
+	c := &ConsistentHash{pool: NewPool(bs...), loadFactor: 1.25}
+	key := testKey(1)
+	home := c.Pick(key)
+	for _, b := range bs {
+		b.inflight.Store(10)
+	}
+	// 44 in flight with the new request, 11 each, so the limit is 14.
+	home.inflight.Store(13)
+	if c.Pick(key) != home {
+		t.Error("key left its backend below the limit")
+	}
+	// 46 make the limit 15.
+	home.inflight.Store(15)
+	next := c.Pick(key)
+	if next == home {
+		t.Fatal("key stayed on a backend over the limit")
+	}
+	if c.Pick(key) != next {
+		t.Error("overflow of one key went to two backends")
+	}
+	home.inflight.Store(10)
+	if c.Pick(key) != home {
+		t.Error("key did not return once its backend had room")
+	}
+	c.loadFactor = 0
+	home.inflight.Store(100)
+	if c.Pick(key) != home {
+		t.Error("key left its backend with the bound turned off")
+	}
+}
+
+// All requests share one key, the worst case for hashing alone.
+func TestConsistentHashBoundsLoadOfOneHotKey(t *testing.T) {
+	bs := newBackends(10)
+	c := &ConsistentHash{pool: NewPool(bs...), loadFactor: 1.25}
+	bs[3].SetHealthy(false)
+	for i := 0; i < 900; i++ {
+		b := c.Pick(testKey(1))
+		if b == nil {
+			t.Fatal("no backend for the request")
+		}
+		b.inflight.Add(1)
+	}
+	for i, b := range bs {
+		// 900 in flight over the 9 that are up.
+		if n := b.InFlight(); n > 125 || (i == 3 && n > 0) {
+			t.Errorf("backend %d has %d in flight, want at most 125 and none when down", i, n)
+		}
+	}
+}
