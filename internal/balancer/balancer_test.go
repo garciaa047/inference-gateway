@@ -1,6 +1,8 @@
 package balancer
 
 import (
+	"fmt"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,7 +12,7 @@ import (
 func newBackends(n int) []*Backend {
 	bs := make([]*Backend, n)
 	for i := range bs {
-		bs[i] = &Backend{}
+		bs[i] = &Backend{URL: &url.URL{Scheme: "http", Host: fmt.Sprintf("worker%d:9000", i)}}
 	}
 	return bs
 }
