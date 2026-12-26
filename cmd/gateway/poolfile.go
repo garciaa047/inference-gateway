@@ -20,6 +20,7 @@ type poolEntry struct {
 	Path        string   `json:"path"`
 	Backends    []string `json:"backends"`
 	Policy      string   `json:"policy"`
+	PrefixBytes int      `json:"prefix_bytes"`
 	Timeout     string   `json:"timeout"`
 	Health      string   `json:"health_path"`   // default /healthz
 	MaxInFlight int      `json:"max_in_flight"` // default no limit
@@ -84,7 +85,7 @@ func parsePools(r io.Reader, defaults config, defaultBackends []*url.URL) ([]poo
 
 // config checks the entry and fills in what it leaves out.
 func (e poolEntry) config(defaults config) (poolConfig, error) {
-	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health, maxInFlight: e.MaxInFlight}
+	p := poolConfig{name: e.Name, path: e.Path, policy: defaults.policy, timeout: defaults.timeout, health: e.Health, prefixBytes: defaults.prefix, maxInFlight: e.MaxInFlight}
 	// Spaces and braces have a meaning in ServeMux patterns.
 	if !strings.HasPrefix(e.Path, "/") || strings.ContainsAny(e.Path, " \t{}") {
 		return p, fmt.Errorf("invalid path %q: want one like /v1/completions, or /v1/ for everything below it", e.Path)
@@ -97,6 +98,12 @@ func (e poolEntry) config(defaults config) (poolConfig, error) {
 	}
 	if e.MaxInFlight < 0 {
 		return p, errors.New("max_in_flight must be >= 0")
+	}
+	if e.PrefixBytes < 0 {
+		return p, errors.New("prefix_bytes must be at least 1")
+	}
+	if e.PrefixBytes > 0 {
+		p.prefixBytes = e.PrefixBytes
 	}
 	var err error
 	if p.backends, err = parseBackends(strings.Join(e.Backends, ",")); err != nil {

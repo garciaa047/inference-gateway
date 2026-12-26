@@ -21,6 +21,7 @@ type poolConfig struct {
 	timeout  time.Duration // per request, 0 for none
 	health   string        // path of the health check, empty for /healthz
 
+	prefixBytes int // for the prefix-hash policy
 	maxInFlight int // requests served at once, 0 for no limit
 }
 
@@ -30,6 +31,7 @@ type poolConfig struct {
 // would defeat streaming.
 func (p poolConfig) apply(cfg config) config {
 	cfg.policy = p.policy
+	cfg.prefix = p.prefixBytes
 	cfg.timeout = p.timeout
 	cfg.health.path = p.health
 	if cfg.retry.budget != nil {
@@ -95,6 +97,10 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 	for _, u := range urls {
 		set.add(u, true)
 	}
+	var key func(body []byte) uint64
+	if cfg.policy == prefixPolicy {
+		key = func(body []byte) uint64 { return prefixKey(body, cfg.prefix) }
+	}
 
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		timeout, err := requestTimeout(r, cfg.timeout)
@@ -107,7 +113,7 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		forward(w, r, bal, retry, hedge)
+		forward(w, r, bal, key, retry, hedge)
 	})
 	return h, set, nil
 }

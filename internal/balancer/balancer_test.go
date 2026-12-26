@@ -19,7 +19,7 @@ func newBackends(n int) []*Backend {
 
 func TestNew(t *testing.T) {
 	bs := newBackends(2)
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		if _, err := New(policy, NewPool(bs...)); err != nil {
 			t.Errorf("New(%q): %v", policy, err)
 		}
@@ -27,7 +27,7 @@ func TestNew(t *testing.T) {
 	if _, err := New("random", NewPool(bs...)); err == nil {
 		t.Error("New with unknown policy: want error")
 	}
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bal, err := New(policy, NewPool())
 		if err != nil {
 			t.Fatalf("New(%q) with an empty pool: %v", policy, err)
@@ -121,7 +121,7 @@ func TestSetHealthyReportsChange(t *testing.T) {
 }
 
 func TestPoliciesSkipDownBackends(t *testing.T) {
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(3)
 		bs[1].SetHealthy(false)
 		bal, _ := New(policy, NewPool(bs...))
@@ -174,7 +174,7 @@ func TestEjectUntil(t *testing.T) {
 }
 
 func TestPoliciesSkipEjectedBackends(t *testing.T) {
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(2)
 		bs[0].EjectUntil(time.Now().Add(time.Hour))
 		bal, _ := New(policy, NewPool(bs...))
@@ -187,7 +187,7 @@ func TestPoliciesSkipEjectedBackends(t *testing.T) {
 }
 
 func TestPoliciesSkipGivenBackends(t *testing.T) {
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bs := newBackends(3)
 		bs[1].inflight.Store(5) // least-conn would pick bs[0] or bs[2] first
 		bal, _ := New(policy, NewPool(bs...))
@@ -225,7 +225,7 @@ func TestPoolAddRemove(t *testing.T) {
 func TestPoolChangesWhilePicking(t *testing.T) {
 	bs := newBackends(4)
 	pool := NewPool(bs[:2]...)
-	for _, policy := range []string{"round-robin", "least-conn", "p2c"} {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
 		bal, _ := New(policy, pool)
 		var wg sync.WaitGroup
 		for g := 0; g < 4; g++ {

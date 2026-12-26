@@ -142,8 +142,10 @@ func New(policy string, pool *Pool) (Balancer, error) {
 		return &LeastConn{pool: pool}, nil
 	case "p2c":
 		return &PowerOfTwo{pool: pool}, nil
+	case "prefix-hash":
+		return &ConsistentHash{pool: pool}, nil
 	}
-	return nil, fmt.Errorf("unknown policy %q: want round-robin, least-conn or p2c", policy)
+	return nil, fmt.Errorf("unknown policy %q: want round-robin, least-conn, p2c or prefix-hash", policy)
 }
 
 // RoundRobin hands out backends in turn.

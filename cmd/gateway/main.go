@@ -89,6 +89,7 @@ const maxIdlePerBackend = 1024
 // config holds the settings for how the gateway forwards requests.
 type config struct {
 	policy  string        // balancing policy name
+	prefix  int           // how much of the prompt the prefix-hash policy looks at, in bytes
 	timeout time.Duration // upstream timeout per request, 0 for none
 	eject   ejectConfig
 	retry   retryConfig
@@ -197,7 +198,8 @@ func main() {
 	poolsFile := flag.String("pools", "", "JSON file with separate backend pools for certain paths (empty for none)")
 	adminAddr := flag.String("admin-addr", "", "listen address for the admin port where workers register (empty disables)")
 	heartbeatTTL := flag.Duration("heartbeat-ttl", 6*time.Second, "remove a registered worker after this long without a heartbeat")
-	policy := flag.String("policy", "round-robin", "balancing policy: round-robin, least-conn or p2c (the less busy of two random backends)")
+	policy := flag.String("policy", "round-robin", "balancing policy: round-robin, least-conn, p2c (the less busy of two random backends) or prefix-hash (prompts that start the same go to the same backend)")
+	prefixBytes := flag.Int("prefix-bytes", 256, "how many bytes at the start of a prompt the prefix-hash policy compares")
 	timeout := flag.Duration("timeout", 10*time.Second, "upstream timeout per request (0 disables)")
 	retries := flag.Int("retries", 1, "times to retry a request that got 502 or 503, each time on another backend")
 	retryBudgetRatio := flag.Float64("retry-budget", 0.2, "retries allowed as a fraction of requests, on top of a reserve of 10 (0 = no limit)")
@@ -219,6 +221,9 @@ func main() {
 
 	if *backendFlag == "" && *adminAddr == "" && *poolsFile == "" {
 		fatal("-backend is required unless workers register through -admin-addr or -pools is set")
+	}
+	if *prefixBytes < 1 {
+		fatal("-prefix-bytes must be at least 1")
 	}
 	if *retries < 0 || *retryBudgetRatio < 0 {
 		fatal("-retries and -retry-budget must be >= 0")
@@ -260,6 +265,7 @@ func main() {
 
 	cfg := config{
 		policy:   *policy,
+		prefix:   *prefixBytes,
 		timeout:  *timeout,
 		register: *adminAddr != "",
 		eject:    ejectConfig{threshold: *ejectAfter, duration: *ejectTime, max: *ejectMax, maxFraction: *ejectFrac},

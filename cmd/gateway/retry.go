@@ -164,10 +164,12 @@ func copyHeader(dst, src http.Header) {
 // a 502 or 503 it tries again on another backend, up to cfg.max more times, and
 // sends the client the first other answer, or the last failure. Retries stop
 // early when the retry budget is spent. With hedging on, each try may also go
-// to a second backend when the first is slow (see hedged).
-func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg retryConfig, hedge hedgeConfig) {
+// to a second backend when the first is slow (see hedged). keyOf returns the
+// balancing key for a request body; nil means the policy needs none.
+func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, keyOf func(body []byte) uint64, cfg retryConfig, hedge hedgeConfig) {
 	var body []byte
-	if cfg.max > 0 || hedge.after > 0 {
+	readBody := cfg.max > 0 || hedge.after > 0 || keyOf != nil
+	if readBody {
 		var err error
 		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		if err != nil {
@@ -187,6 +189,12 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 		}
 	}
 
+	var key uint64
+	if keyOf != nil {
+		key = keyOf(body)
+	}
+	pick := func(skip ...*balancer.Backend) *balancer.Backend { return bal.Pick(key, skip...) }
+
 	var tried []*balancer.Backend
 	var last *attempt
 	for try := 0; try <= cfg.max; try++ {
@@ -195,7 +203,7 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			cfg.count("budget_exhausted")
 			break
 		}
-		b := bal.Pick(0, tried...)
+		b := pick(tried...)
 		if b == nil {
 			if last != nil && cfg.budget != nil {
 				cfg.budget.refund() // no backend left to retry on, so nothing was spent
@@ -208,10 +216,10 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 		}
 		var a *attempt
 		if hedge.after > 0 {
-			a, tried = hedged(r, body, b, bal, tried, hedge)
+			a, tried = hedged(r, body, b, pick, tried, hedge)
 		} else {
 			tried = append(tried, b)
-			if cfg.max > 0 {
+			if readBody {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				r.ContentLength = int64(len(body))
 			}

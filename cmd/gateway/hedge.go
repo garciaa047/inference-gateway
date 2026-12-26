@@ -29,12 +29,12 @@ func (c hedgeConfig) count(result string) {
 }
 
 // hedged sends r to b and, when b has not answered within cfg.after, to one
-// more backend not in tried. Both answers are held in memory while they race.
+// more backend from pick, not in tried. Both answers are held in memory while they race.
 // The first one that is not a 502 or 503 is returned and the other request is
 // cancelled; when neither is, the last failure is returned so the caller can
 // retry. It also returns tried with the backends it used added. Hedges are
 // limited by cfg.budget, so a slow pool does not get twice the load.
-func hedged(r *http.Request, body []byte, b *balancer.Backend, bal balancer.Balancer, tried []*balancer.Backend, cfg hedgeConfig) (*attempt, []*balancer.Backend) {
+func hedged(r *http.Request, body []byte, b *balancer.Backend, pick func(skip ...*balancer.Backend) *balancer.Backend, tried []*balancer.Backend, cfg hedgeConfig) (*attempt, []*balancer.Backend) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel() // stops the request that lost
 
@@ -93,7 +93,7 @@ func hedged(r *http.Request, body []byte, b *balancer.Backend, bal balancer.Bala
 				cfg.count("budget_exhausted")
 				continue
 			}
-			h := bal.Pick(0, tried...)
+			h := pick(tried...)
 			if h == nil {
 				if cfg.budget != nil {
 					cfg.budget.refund()
