@@ -64,8 +64,14 @@ go run ./cmd/gateway -addr :8080 -backend grpc://localhost:9100
 
 Gateway flags:
 
-- `-policy` picks the balancing policy: `round-robin` (default), `least-conn` or
-  `p2c` (draws two backends at random and takes the one with fewer requests in flight).
+- `-policy` picks the balancing policy: `round-robin` (default), `least-conn`, `p2c`
+  (draws two backends at random and takes the one with fewer requests in flight) or
+  `prefix-hash`.
+- `prefix-hash` sends completion requests whose `prompt` or `messages` start with the same
+  `-prefix-bytes` (default 256) to the same backend, so it can reuse its prompt cache. A
+  backend with more than `-load-factor` times the average requests in flight (default
+  `1.25`, 0 means no limit) passes new ones on to the next backend. Requests without a
+  prompt are balanced like `p2c`.
 - `-timeout` sets the upstream timeout per request (default `10s`). A backend that times
   out gets a 504, one that can't be reached a 502. The time left is sent to the backend
   in an `X-Timeout-Ms` header, and the worker drops a request whose time ran out while it
@@ -101,7 +107,9 @@ to a pool's path go to that pool only; everything else goes to the `-backend` wo
     "name": "llm",
     "path": "/v1/",
     "backends": ["http://localhost:8001", "http://localhost:8002"],
-    "policy": "least-conn",
+    "policy": "prefix-hash",
+    "prefix_bytes": 512,
+    "load_factor": 1.5,
     "timeout": "60s",
     "health_path": "/health",
     "max_in_flight": 256
@@ -113,10 +121,11 @@ to a pool's path go to that pool only; everything else goes to the `-backend` wo
 go run ./cmd/gateway -backend http://localhost:9000 -pools pools.json
 ```
 
-A path ending in `/` covers everything below it. `policy` and `timeout` default to the
-flags, `health_path` to `/healthz`. Over `max_in_flight` (default no limit) requests get
-503 with `Retry-After`, counted in `gateway_pool_rejected_total`. Streamed responses are
-passed on as they arrive. Hedging applies only to the `-backend` workers.
+A path ending in `/` covers everything below it. `policy`, `prefix_bytes`, `load_factor`
+and `timeout` default to the flags, `health_path` to `/healthz`. Over `max_in_flight`
+(default no limit) requests get 503 with `Retry-After`, counted in
+`gateway_pool_rejected_total`. Streamed responses are passed on as they arrive. Hedging
+applies only to the `-backend` workers.
 
 ### Rate limiting
 
