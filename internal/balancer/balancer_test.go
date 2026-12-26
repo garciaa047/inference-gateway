@@ -30,7 +30,7 @@ func TestNew(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New(%q) with an empty pool: %v", policy, err)
 		}
-		if b := bal.Pick(); b != nil {
+		if b := bal.Pick(0); b != nil {
 			t.Errorf("%s: Pick on an empty pool = %v, want nil", policy, b.URL)
 		}
 	}
@@ -40,7 +40,7 @@ func TestRoundRobinOrder(t *testing.T) {
 	bs := newBackends(3)
 	rr := &RoundRobin{pool: NewPool(bs...)}
 	for i := 0; i < 6; i++ {
-		if got := rr.Pick(); got != bs[i%3] {
+		if got := rr.Pick(0); got != bs[i%3] {
 			t.Fatalf("pick %d: got wrong backend", i)
 		}
 	}
@@ -61,7 +61,7 @@ func TestRoundRobinConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 1000; i++ {
-				counts[index[rr.Pick()]].Add(1)
+				counts[index[rr.Pick(0)]].Add(1)
 			}
 		}()
 	}
@@ -82,7 +82,7 @@ func TestLeastConnPicksFewestInFlight(t *testing.T) {
 	lc := &LeastConn{pool: NewPool(bs...)}
 
 	for i := 0; i < 5; i++ {
-		if got := lc.Pick(); got != bs[1] {
+		if got := lc.Pick(0); got != bs[1] {
 			t.Fatalf("pick %d chose backend with %d in flight, want the one with 1", i, got.InFlight())
 		}
 	}
@@ -92,7 +92,7 @@ func TestLeastConnSpreadsTies(t *testing.T) {
 	lc := &LeastConn{pool: NewPool(newBackends(3)...)}
 	seen := map[*Backend]bool{}
 	for i := 0; i < 3; i++ {
-		seen[lc.Pick()] = true
+		seen[lc.Pick(0)] = true
 	}
 	if len(seen) != 3 {
 		t.Fatalf("idle backends: %d distinct picks out of 3, want 3", len(seen))
@@ -124,17 +124,17 @@ func TestPoliciesSkipDownBackends(t *testing.T) {
 		bs[1].SetHealthy(false)
 		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 6; i++ {
-			if got := bal.Pick(); got == bs[1] {
+			if got := bal.Pick(0); got == bs[1] {
 				t.Fatalf("%s picked a down backend", policy)
 			}
 		}
 		bs[0].SetHealthy(false)
 		bs[2].SetHealthy(false)
-		if got := bal.Pick(); got != nil {
+		if got := bal.Pick(0); got != nil {
 			t.Errorf("%s with every backend down: got a backend, want nil", policy)
 		}
 		bs[1].SetHealthy(true)
-		if got := bal.Pick(); got != bs[1] {
+		if got := bal.Pick(0); got != bs[1] {
 			t.Errorf("%s did not pick the backend that came back", policy)
 		}
 	}
@@ -146,7 +146,7 @@ func TestLeastConnIgnoresIdleDownBackend(t *testing.T) {
 	bs[1].inflight.Store(5)
 	lc := &LeastConn{pool: NewPool(bs...)}
 	for i := 0; i < 4; i++ {
-		if got := lc.Pick(); got != bs[1] {
+		if got := lc.Pick(0); got != bs[1] {
 			t.Fatal("picked the down backend")
 		}
 	}
@@ -177,7 +177,7 @@ func TestPoliciesSkipEjectedBackends(t *testing.T) {
 		bs[0].EjectUntil(time.Now().Add(time.Hour))
 		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 4; i++ {
-			if got := bal.Pick(); got != bs[1] {
+			if got := bal.Pick(0); got != bs[1] {
 				t.Fatalf("%s picked an ejected backend", policy)
 			}
 		}
@@ -190,11 +190,11 @@ func TestPoliciesSkipGivenBackends(t *testing.T) {
 		bs[1].inflight.Store(5) // least-conn would pick bs[0] or bs[2] first
 		bal, _ := New(policy, NewPool(bs...))
 		for i := 0; i < 6; i++ {
-			if got := bal.Pick(bs[0], bs[2]); got != bs[1] {
+			if got := bal.Pick(0, bs[0], bs[2]); got != bs[1] {
 				t.Fatalf("%s: picked a skipped backend", policy)
 			}
 		}
-		if got := bal.Pick(bs...); got != nil {
+		if got := bal.Pick(0, bs...); got != nil {
 			t.Errorf("%s with every backend skipped: got a backend, want nil", policy)
 		}
 	}
@@ -231,7 +231,7 @@ func TestPoolChangesWhilePicking(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				for i := 0; i < 1000; i++ {
-					if bal.Pick() == nil {
+					if bal.Pick(0) == nil {
 						t.Error("Pick returned nil while two backends were always in the pool")
 						return
 					}

@@ -65,9 +65,11 @@ func (b *Backend) SetHealthy(ok bool) bool {
 
 // Balancer picks the backend for the next request, leaving out the backends in
 // skip (used to retry on a different one). It returns nil when every backend is
-// down or skipped. Implementations are safe for concurrent use.
+// down or skipped. Requests with the same key belong together, and a policy may
+// send them to the same backend; 0 means the request has no key. Implementations
+// are safe for concurrent use.
 type Balancer interface {
-	Pick(skip ...*Backend) *Backend
+	Pick(key uint64, skip ...*Backend) *Backend
 }
 
 // usable reports whether b is healthy and not in skip.
@@ -150,7 +152,7 @@ type RoundRobin struct {
 	next atomic.Uint64
 }
 
-func (rr *RoundRobin) Pick(skip ...*Backend) *Backend {
+func (rr *RoundRobin) Pick(_ uint64, skip ...*Backend) *Backend {
 	backends := rr.pool.Backends()
 	n := uint64(len(backends))
 	start := rr.next.Add(1) - 1
@@ -170,7 +172,7 @@ type LeastConn struct {
 	next atomic.Uint64
 }
 
-func (lc *LeastConn) Pick(skip ...*Backend) *Backend {
+func (lc *LeastConn) Pick(_ uint64, skip ...*Backend) *Backend {
 	backends := lc.pool.Backends()
 	n := uint64(len(backends))
 	start := lc.next.Add(1) - 1
@@ -192,7 +194,7 @@ type PowerOfTwo struct {
 	pool *Pool
 }
 
-func (p *PowerOfTwo) Pick(skip ...*Backend) *Backend {
+func (p *PowerOfTwo) Pick(_ uint64, skip ...*Backend) *Backend {
 	backends := p.pool.Backends()
 	a := draw(backends, skip, nil)
 	if a == nil {

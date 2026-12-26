@@ -195,7 +195,7 @@ func forward(w http.ResponseWriter, r *http.Request, bal balancer.Balancer, cfg 
 			cfg.count("budget_exhausted")
 			break
 		}
-		b := bal.Pick(tried...)
+		b := bal.Pick(0, tried...)
 		if b == nil {
 			if last != nil && cfg.budget != nil {
 				cfg.budget.refund() // no backend left to retry on, so nothing was spent

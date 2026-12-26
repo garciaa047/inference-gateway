@@ -12,7 +12,7 @@ func TestPowerOfTwoPrefersFewerInFlight(t *testing.T) {
 	p := &PowerOfTwo{pool: NewPool(bs...)}
 	// With two backends both are always drawn, so the idle one wins every time.
 	for i := 0; i < 100; i++ {
-		if p.Pick() != bs[1] {
+		if p.Pick(0) != bs[1] {
 			t.Fatal("picked the busier of two backends")
 		}
 	}
@@ -23,7 +23,7 @@ func TestPowerOfTwoNeverPicksTheBusiest(t *testing.T) {
 	bs[3].inflight.Store(10)
 	p := &PowerOfTwo{pool: NewPool(bs...)}
 	for i := 0; i < 1000; i++ {
-		if p.Pick() == bs[3] {
+		if p.Pick(0) == bs[3] {
 			t.Fatal("picked the busiest backend, which loses against any other")
 		}
 	}
@@ -34,7 +34,7 @@ func TestPowerOfTwoSpreadsTies(t *testing.T) {
 	p := &PowerOfTwo{pool: NewPool(bs...)}
 	counts := map[*Backend]int{}
 	for i := 0; i < 8000; i++ {
-		counts[p.Pick()]++
+		counts[p.Pick(0)]++
 	}
 	for i, b := range bs {
 		// 2000 expected, standard deviation about 39.
@@ -54,7 +54,7 @@ func TestPowerOfTwoWithFewBackendsUp(t *testing.T) {
 	p := &PowerOfTwo{pool: NewPool(bs...)}
 	counts := map[*Backend]int{}
 	for i := 0; i < 4000; i++ {
-		counts[p.Pick()]++
+		counts[p.Pick(0)]++
 	}
 	if a, b := counts[bs[0]], counts[bs[1]]; a+b != 4000 || a < 1700 || b < 1700 {
 		t.Errorf("the two usable backends got %d and %d of 4000, want about half each", a, b)
@@ -71,7 +71,7 @@ func BenchmarkPick(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/%d", policy, n), func(b *testing.B) {
 				b.RunParallel(func(pb *testing.PB) {
 					for pb.Next() {
-						bal.Pick()
+						bal.Pick(0)
 					}
 				})
 			})

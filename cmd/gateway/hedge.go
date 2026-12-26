@@ -93,7 +93,7 @@ func hedged(r *http.Request, body []byte, b *balancer.Backend, bal balancer.Bala
 				cfg.count("budget_exhausted")
 				continue
 			}
-			h := bal.Pick(tried...)
+			h := bal.Pick(0, tried...)
 			if h == nil {
 				if cfg.budget != nil {
 					cfg.budget.refund()
