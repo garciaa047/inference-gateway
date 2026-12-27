@@ -137,10 +137,33 @@ func (m *members) handleRegister(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// backendState is what the admin port tells about one backend.
+type backendState struct {
+	URL      string `json:"url"`
+	Healthy  bool   `json:"healthy"` // passes its health checks and is not ejected
+	Draining bool   `json:"draining"`
+	InFlight int64  `json:"in_flight"`
+}
+
+func stateOf(b *balancer.Backend) backendState {
+	return backendState{URL: b.URL.String(), Healthy: b.Healthy(), Draining: b.Draining(), InFlight: b.InFlight()}
+}
+
+// handleBackends serves GET /backends on the admin port.
+func (m *members) handleBackends(w http.ResponseWriter, r *http.Request) {
+	states := []backendState{} // not nil, so that no backends is [] in JSON
+	for _, b := range m.pool.Backends() {
+		states = append(states, stateOf(b))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(states)
+}
+
 // adminMux serves the admin port, which is kept apart from the public one so
 // clients can't add backends.
 func (m *members) adminMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", m.handleRegister)
+	mux.HandleFunc("GET /backends", m.handleBackends)
 	return mux
 }
