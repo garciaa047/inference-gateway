@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"hash/fnv"
@@ -12,8 +13,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+
+	"github.com/garciaa047/inference-gateway/internal/graceful"
 	"github.com/garciaa047/inference-gateway/internal/heartbeat"
 )
 
@@ -118,24 +124,32 @@ func main() {
 	}
 
 	wk := &worker{dim: *dim, latency: lat, faults: flt}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
 	srv := &http.Server{
-		Addr:              *addr,
 		Handler:           wk.mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	var rpc *grpc.Server
 	if *grpcAddr != "" {
 		ln, err := net.Listen("tcp", *grpcAddr)
 		if err != nil {
 			log.Fatal(err)
 		}
+		rpc = wk.grpcServer()
 		go func() {
 			log.Printf("gRPC listening on %s", *grpcAddr)
-			log.Fatal(wk.grpcServer().Serve(ln))
+			if err := rpc.Serve(ln); err != nil {
+				log.Fatal(err)
+			}
 		}()
 	}
 
-	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
+	leave, err := heartbeat.Start(*register, *advertise, *addr, *beat)
+	if err != nil {
 		log.Fatal(err)
 	}
 
@@ -148,7 +162,9 @@ func main() {
 
 	log.Printf("fake worker listening on %s (dim=%d, delay=%s %s, slow-rate=%g, error-rate=%g, hang-rate=%g)",
 		*addr, *dim, *dist, *delay, *slowRate, *errorRate, *hangRate)
-	if err := srv.ListenAndServe(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
+	if err := graceful.Serve(ctx, srv, ln, rpc, leave); err != nil {
 		log.Fatal(err)
 	}
 }

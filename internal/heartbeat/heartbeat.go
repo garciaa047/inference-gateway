@@ -71,22 +71,31 @@ func send(ctx context.Context, client *http.Client, endpoint string, body []byte
 // Start checks the flags a worker was given and, when admin is set, starts
 // sending heartbeats in the background. self may be empty; it is then derived
 // from the worker's listen address.
-func Start(admin, self, listenAddr string, interval time.Duration) error {
+//
+// The worker calls leave before it exits, to get no more requests. Heartbeats go on
+// after that, so the gateway keeps the backend while it finishes the ones it has.
+func Start(admin, self, listenAddr string, interval time.Duration) (leave func(), err error) {
 	if admin == "" {
-		return nil
+		return func() {}, nil
 	}
 	u, err := url.Parse(admin)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return fmt.Errorf("invalid gateway admin URL %q: want a URL like http://localhost:8090", admin)
+		return nil, fmt.Errorf("invalid gateway admin URL %q: want a URL like http://localhost:8090", admin)
 	}
 	if interval <= 0 {
-		return fmt.Errorf("heartbeat interval must be > 0")
+		return nil, fmt.Errorf("heartbeat interval must be > 0")
 	}
 	if self == "" {
 		self = SelfURL(listenAddr)
 	}
-	go Run(context.Background(), &http.Client{Timeout: time.Second}, u, self, interval)
-	return nil
+	client := &http.Client{Timeout: time.Second}
+	go Run(context.Background(), client, u, self, interval)
+	return func() {
+		body, _ := json.Marshal(map[string]string{"url": self})
+		if err := send(context.Background(), client, u.JoinPath("drain").String(), body); err != nil {
+			log.Printf("could not tell the gateway to stop sending requests: %v", err)
+		}
+	}, nil
 }
 
 // SelfURL returns the URL the gateway should use to reach a worker listening on

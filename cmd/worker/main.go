@@ -219,7 +219,7 @@ func main() {
 	}
 	// Registered only once the model is loaded, so the gateway never routes to a
 	// worker that can't answer yet.
-	if err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
+	if _, err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s, max-queue=%d)", *addr, *dir, *threads, *maxBatch, *maxWait, *maxQueue)

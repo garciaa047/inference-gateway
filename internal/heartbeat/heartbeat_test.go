@@ -59,6 +59,38 @@ func TestRunSendsHeartbeats(t *testing.T) {
 	}
 }
 
+func TestLeaveDrainsWorker(t *testing.T) {
+	drained := make(chan string, 1)
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/drain" {
+			var req struct{ URL string }
+			json.NewDecoder(r.Body).Decode(&req)
+			drained <- req.URL
+		}
+	}))
+	defer gw.Close()
+
+	leave, err := Start(gw.URL, "", ":9000", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave()
+	select {
+	case got := <-drained:
+		if got != "http://localhost:9000" {
+			t.Errorf("drained %q, want http://localhost:9000", got)
+		}
+	default:
+		t.Error("leave returned without draining")
+	}
+
+	leave, err = Start("", "", ":9000", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave() // no gateway, nothing to do
+}
+
 func TestSelfURL(t *testing.T) {
 	for addr, want := range map[string]string{
 		":9000":          "http://localhost:9000",
