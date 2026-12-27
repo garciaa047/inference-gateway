@@ -155,6 +155,19 @@ registered worker it has not heard from for `-heartbeat-ttl` (default `6s`). Wor
 announce `http://localhost:<port>` unless `-advertise` gives another URL, such as their
 `grpc://` one. Backends from `-backend` never expire, and both can be used together.
 
+A worker that is stopped with Ctrl+C or SIGTERM first tells the gateway to send it no more
+requests, then finishes the ones it has (for up to 10s) and exits. Started again at the
+same URL, it gets requests again. The admin port can do the same by hand for any
+`-backend` or registered worker, and lists them with their requests in flight:
+
+```
+curl localhost:8090/backends
+curl -X POST localhost:8090/drain -d '{"url": "http://localhost:9000"}'
+curl -X POST localhost:8090/undrain -d '{"url": "http://localhost:9000"}'
+```
+
+The admin port has no login, so keep it off public networks.
+
 ### Docker
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
