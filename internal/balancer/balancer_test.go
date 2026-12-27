@@ -248,3 +248,31 @@ func TestPoolChangesWhilePicking(t *testing.T) {
 		wg.Wait()
 	}
 }
+
+func TestPoliciesSkipDrainingBackends(t *testing.T) {
+	for _, policy := range []string{"round-robin", "least-conn", "p2c", "prefix-hash"} {
+		bs := newBackends(3)
+		bal, _ := New(policy, NewPool(bs...), 1.25)
+		if !bs[1].SetDraining(true) || bs[1].SetDraining(true) {
+			t.Fatal("SetDraining(true) twice: want a change, then none")
+		}
+		bs[1].SetHealthy(true) // a passing health check does not end it
+		got := map[*Backend]bool{}
+		for i := 0; i < 200; i++ {
+			got[bal.Pick(uint64(i))] = true
+		}
+		if got[bs[1]] || !got[bs[0]] || !got[bs[2]] {
+			t.Errorf("%s: picked draining %v and the others %v, %v; want only the others", policy, got[bs[1]], got[bs[0]], got[bs[2]])
+		}
+
+		bs[0].SetDraining(true)
+		bs[2].SetDraining(true)
+		if b := bal.Pick(1); b != nil {
+			t.Errorf("%s: picked %v with every backend draining", policy, b.URL)
+		}
+		bs[1].SetDraining(false)
+		if b := bal.Pick(1); b != bs[1] {
+			t.Errorf("%s: the only backend not draining was not picked", policy)
+		}
+	}
+}

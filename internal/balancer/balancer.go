@@ -13,7 +13,7 @@ import (
 
 // Backend is one upstream server. Requests served through it are counted while
 // they are in flight, which the least-connections policy uses. A backend starts
-// healthy; balancers skip it while it is marked down or ejected.
+// healthy; balancers skip it while it is marked down, ejected or draining.
 type Backend struct {
 	URL     *url.URL
 	Handler http.Handler
@@ -21,6 +21,7 @@ type Backend struct {
 	inflight     atomic.Int64
 	down         atomic.Bool
 	ejectedUntil atomic.Int64 // unix nanoseconds, 0 if never ejected
+	draining     atomic.Bool
 }
 
 // ServeHTTP forwards the request to the backend's handler and tracks it as in
@@ -63,23 +64,36 @@ func (b *Backend) SetHealthy(ok bool) bool {
 	return b.down.Swap(!ok) != !ok
 }
 
+// SetDraining says whether the backend is being taken out of use, and reports
+// whether that changed. A draining backend finishes the requests it has and gets no
+// new ones. It stays that way until told otherwise, however healthy it is.
+func (b *Backend) SetDraining(on bool) bool {
+	return b.draining.Swap(on) != on
+}
+
+// Draining reports whether the backend is being taken out of use.
+func (b *Backend) Draining() bool {
+	return b.draining.Load()
+}
+
 // Balancer picks the backend for the next request, leaving out the backends in
 // skip (used to retry on a different one). It returns nil when every backend is
-// down or skipped. Requests with the same key belong together, and a policy may
+// down, draining or skipped. Requests with the same key belong together, and a policy may
 // send them to the same backend; 0 means the request has no key. Implementations
 // are safe for concurrent use.
 type Balancer interface {
 	Pick(key uint64, skip ...*Backend) *Backend
 }
 
-// usable reports whether b is healthy and not in skip.
+// usable reports whether b may get a new request: it is healthy, not draining and
+// not in skip.
 func usable(b *Backend, skip []*Backend) bool {
 	for _, s := range skip {
 		if s == b {
 			return false
 		}
 	}
-	return b.Healthy()
+	return b.Healthy() && !b.Draining()
 }
 
 // Pool is the set of backends a balancer picks from. Backends can be added and
