@@ -22,9 +22,10 @@ import (
 // result is the outcome of one request. Latency runs from the time the request was
 // due, not when it was sent, so a late sender shows up in the numbers.
 type result struct {
-	due     time.Duration // when the request was due, from the start of the run
-	status  int           // 0 if no complete response arrived
-	latency time.Duration
+	due       time.Duration // when the request was due, from the start of the run
+	status    int           // 0 if no complete response arrived
+	firstByte time.Duration // until the body started, 0 if it never did
+	latency   time.Duration // until the body ended
 }
 
 // curve is the offered load over a run: the rate goes linearly from start to end
@@ -86,49 +87,69 @@ func run(client *http.Client, url, body string, schedule []time.Duration) []resu
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			status := send(client, url, body)
-			results[i] = result{due: offset, status: status, latency: time.Since(due)}
+			res := result{due: offset}
+			var first time.Time
+			res.status, first = send(client, url, body)
+			res.latency = time.Since(due)
+			if !first.IsZero() {
+				res.firstByte = first.Sub(due)
+			}
+			results[i] = res
 		}()
 	}
 	wg.Wait()
 	return results
 }
 
-// send posts body and reads the whole response. It returns 0 on any error.
-func send(client *http.Client, url, body string) int {
+// send posts body and reads the whole response. It returns the status, 0 on any
+// error, and when the first byte of the response body arrived. A server that streams
+// tokens may send the headers long before the first one, so headers don't count.
+func send(client *http.Client, url, body string) (status int, first time.Time) {
 	resp, err := client.Post(url, "application/json", strings.NewReader(body))
 	if err != nil {
-		return 0
+		return 0, first
 	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		return 0
+	var b [1]byte
+	if _, err := io.ReadFull(resp.Body, b[:]); err == io.EOF {
+		return resp.StatusCode, first // empty body
+	} else if err != nil {
+		return 0, first
 	}
-	return resp.StatusCode
+	first = time.Now()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return 0, first
+	}
+	return resp.StatusCode, first
 }
 
 // printSummary writes totals per status code, and the latency of 200 responses.
 func printSummary(w io.Writer, results []result, elapsed time.Duration) {
 	counts := map[int]int{}
 	var sum time.Duration
-	var latencies []time.Duration
+	var latencies, firstBytes []time.Duration
 	for _, r := range results {
 		counts[r.status]++
 		if r.status == http.StatusOK {
 			sum += r.latency
 			latencies = append(latencies, r.latency)
+			if r.firstByte > 0 {
+				firstBytes = append(firstBytes, r.firstByte)
+			}
 		}
 	}
 	slices.Sort(latencies)
+	slices.Sort(firstBytes)
 
 	ok := counts[http.StatusOK]
 	fmt.Fprintf(w, "sent:        %d in %.1fs\n", len(results), elapsed.Seconds())
 	fmt.Fprintf(w, "successful:  %d (%.1f/s)\n", ok, float64(ok)/elapsed.Seconds())
 	if ok > 0 {
 		fmt.Fprintf(w, "latency:     mean %.1fms, max %.1fms\n", ms(sum)/float64(ok), ms(latencies[ok-1]))
-		fmt.Fprintf(w, "percentiles: p50 %.1fms, p90 %.1fms, p99 %.1fms, p99.9 %.1fms\n",
-			ms(percentile(latencies, 50)), ms(percentile(latencies, 90)),
-			ms(percentile(latencies, 99)), ms(percentile(latencies, 99.9)))
+		printPercentiles(w, "percentiles:", latencies)
+	}
+	if len(firstBytes) > 0 {
+		printPercentiles(w, "first byte:", firstBytes)
 	}
 
 	codes := make([]int, 0, len(counts))
@@ -145,15 +166,23 @@ func printSummary(w io.Writer, results []result, elapsed time.Duration) {
 	}
 }
 
+// printPercentiles writes one line about sorted, which must not be empty.
+func printPercentiles(w io.Writer, name string, sorted []time.Duration) {
+	fmt.Fprintf(w, "%-12s p50 %.1fms, p90 %.1fms, p99 %.1fms, p99.9 %.1fms\n", name,
+		ms(percentile(sorted, 50)), ms(percentile(sorted, 90)),
+		ms(percentile(sorted, 99)), ms(percentile(sorted, 99.9)))
+}
+
 // writeCSV writes one row per request, in the order they were due.
 func writeCSV(w io.Writer, results []result) error {
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"due_ms", "status", "latency_ms"})
+	cw.Write([]string{"due_ms", "status", "latency_ms", "first_byte_ms"})
 	for _, r := range results {
 		cw.Write([]string{
 			strconv.FormatFloat(ms(r.due), 'f', 3, 64),
 			strconv.Itoa(r.status),
 			strconv.FormatFloat(ms(r.latency), 'f', 3, 64),
+			strconv.FormatFloat(ms(r.firstByte), 'f', 3, 64),
 		})
 	}
 	cw.Flush()

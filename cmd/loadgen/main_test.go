@@ -83,6 +83,31 @@ func TestRunServerDown(t *testing.T) {
 	}
 }
 
+func TestFirstByteOfStreamedResponse(t *testing.T) {
+	const pause = 100 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		http.NewResponseController(w).Flush() // headers alone are not the first byte
+		time.Sleep(pause)
+		io.WriteString(w, "a")
+		http.NewResponseController(w).Flush()
+		time.Sleep(pause)
+		io.WriteString(w, "b")
+	}))
+	defer srv.Close()
+
+	res := run(srv.Client(), srv.URL, "", fixedSchedule(steady(10, 100*time.Millisecond)))[0]
+	if res.status != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.status)
+	}
+	if res.firstByte < pause {
+		t.Errorf("first byte after %v, before the body started", res.firstByte)
+	}
+	if rest := res.latency - res.firstByte; rest < pause/2 {
+		t.Errorf("response ended %v after its first byte, want about %v", rest, pause)
+	}
+}
+
 func TestPoissonSchedule(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	due := poissonSchedule(steady(1000, 10*time.Second), rng)
@@ -150,8 +175,8 @@ func TestRampSchedule(t *testing.T) {
 func TestPrintSummary(t *testing.T) {
 	var out strings.Builder
 	printSummary(&out, []result{
-		{status: 200, latency: 10 * time.Millisecond},
-		{status: 200, latency: 30 * time.Millisecond},
+		{status: 200, firstByte: 4 * time.Millisecond, latency: 10 * time.Millisecond},
+		{status: 200, firstByte: 6 * time.Millisecond, latency: 30 * time.Millisecond},
 		{status: 502, latency: 900 * time.Millisecond},
 		{status: 0, latency: time.Second},
 	}, 2*time.Second)
@@ -160,6 +185,7 @@ func TestPrintSummary(t *testing.T) {
 successful:  2 (1.0/s)
 latency:     mean 20.0ms, max 30.0ms
 percentiles: p50 10.0ms, p90 30.0ms, p99 30.0ms, p99.9 30.0ms
+first byte:  p50 4.0ms, p90 6.0ms, p99 6.0ms, p99.9 6.0ms
 no response: 1
 status 200:  2
 status 502:  1
@@ -172,13 +198,13 @@ status 502:  1
 func TestWriteCSV(t *testing.T) {
 	var out strings.Builder
 	err := writeCSV(&out, []result{
-		{due: 0, status: 200, latency: 12345 * time.Microsecond},
+		{due: 0, status: 200, firstByte: 2 * time.Millisecond, latency: 12345 * time.Microsecond},
 		{due: 10 * time.Millisecond, status: 0, latency: time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "due_ms,status,latency_ms\n0.000,200,12.345\n10.000,0,1000.000\n"
+	want := "due_ms,status,latency_ms,first_byte_ms\n0.000,200,12.345,2.000\n10.000,0,1000.000,0.000\n"
 	if out.String() != want {
 		t.Errorf("csv:\n%swant:\n%s", out.String(), want)
 	}
