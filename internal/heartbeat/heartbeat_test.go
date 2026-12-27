@@ -13,15 +13,19 @@ import (
 
 func TestRunSendsHeartbeats(t *testing.T) {
 	var n atomic.Int32
+	var instance atomic.Value
 	var failFirst atomic.Bool
 	failFirst.Store(true)
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/register" {
 			t.Errorf("got %s %s, want POST /register", r.Method, r.URL.Path)
 		}
-		var req struct{ URL string }
+		var req struct{ URL, Instance string }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL != "http://localhost:9000" {
 			t.Errorf("body url = %q (err %v), want http://localhost:9000", req.URL, err)
+		}
+		if old := instance.Swap(req.Instance); req.Instance == "" || old != nil && old != req.Instance {
+			t.Errorf("instance = %q after %v, want the same ID every time", req.Instance, old)
 		}
 		if failFirst.Swap(false) {
 			http.Error(w, "busy", http.StatusServiceUnavailable)

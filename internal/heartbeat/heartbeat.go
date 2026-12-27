@@ -6,6 +6,8 @@ package heartbeat
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,7 +22,10 @@ import (
 // ctx ends. A failed heartbeat is logged and tried again at the next tick.
 func Run(ctx context.Context, client *http.Client, admin *url.URL, self string, interval time.Duration) {
 	endpoint := admin.JoinPath("register").String()
-	body, _ := json.Marshal(map[string]string{"url": self})
+	// The ID lets the gateway see that a worker was restarted at the same URL.
+	id := make([]byte, 8)
+	rand.Read(id)
+	body, _ := json.Marshal(map[string]string{"url": self, "instance": hex.EncodeToString(id)})
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	up := false

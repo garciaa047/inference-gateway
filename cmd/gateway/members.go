@@ -35,6 +35,7 @@ type target struct {
 type member struct {
 	target
 	static   bool      // from -backend
+	instance string    // process that sent the last heartbeat, empty if unknown
 	lastSeen time.Time // last registration or heartbeat
 	stop     context.CancelFunc
 }
@@ -57,17 +58,25 @@ func newMembers(build func(*url.URL) target, health healthConfig) *members {
 }
 
 // add puts a backend in the pool, or for one already there, records that it
-// was just heard from. It reports whether the backend is new.
-func (m *members) add(u *url.URL, static bool) bool {
+// was just heard from. It reports whether the backend is new. instance tells the
+// processes at one URL apart: a drain ends when a new one takes over, as after an
+// upgrade, but not on a heartbeat from the one being drained.
+func (m *members) add(u *url.URL, static bool, instance string) bool {
 	key := u.String()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if mb, ok := m.byURL[key]; ok {
 		mb.lastSeen = m.now()
+		if instance != "" && instance != mb.instance {
+			mb.instance = instance
+			if mb.backend.SetDraining(false) {
+				slog.Info("drained backend restarted", "backend", u.Redacted())
+			}
+		}
 		return false
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	mb := &member{target: m.build(u), static: static, lastSeen: m.now(), stop: stop}
+	mb := &member{target: m.build(u), static: static, instance: instance, lastSeen: m.now(), stop: stop}
 	m.byURL[key] = mb
 	m.pool.Add(mb.backend)
 	if m.health.interval > 0 {
@@ -131,33 +140,33 @@ func (m *members) setDraining(u *url.URL, on bool) *balancer.Backend {
 
 // backendRequest is the body of every POST on the admin port.
 type backendRequest struct {
-	URL string `json:"url"`
+	URL      string `json:"url"`
+	Instance string `json:"instance"` // only when registering
 }
 
-// readBackend reads the backend a request is about. If the body is no good it
+// readBackend reads a request and the backend URL in it. If the body is no good it
 // answers 400 and returns false.
-func readBackend(w http.ResponseWriter, r *http.Request) (*url.URL, bool) {
-	var req backendRequest
+func readBackend(w http.ResponseWriter, r *http.Request) (u *url.URL, req backendRequest, ok bool) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return nil, false
+		return nil, req, false
 	}
 	u, err := parseBackend(req.URL)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return nil, false
+		return nil, req, false
 	}
-	return u, true
+	return u, req, true
 }
 
 // handleRegister serves POST /register on the admin port. Workers call it when
 // they start and then every few seconds as a heartbeat.
 func (m *members) handleRegister(w http.ResponseWriter, r *http.Request) {
-	u, ok := readBackend(w, r)
+	u, req, ok := readBackend(w, r)
 	if !ok {
 		return
 	}
-	if m.add(u, false) {
+	if m.add(u, false, req.Instance) {
 		slog.Info("backend registered", "backend", u.Redacted())
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -190,7 +199,7 @@ func (m *members) handleBackends(w http.ResponseWriter, r *http.Request) {
 // GET /backends shows nothing in flight.
 func (m *members) handleDrain(on bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, ok := readBackend(w, r)
+		u, _, ok := readBackend(w, r)
 		if !ok {
 			return
 		}

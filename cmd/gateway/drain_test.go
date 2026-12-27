@@ -69,7 +69,7 @@ func TestDrainFinishesRequestsInFlight(t *testing.T) {
 	<-arrived
 
 	other, otherHits := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
-	set.add(other, true)
+	set.add(other, true, "")
 	rec := adminPost(set, "/drain", old.String())
 	var state backendState
 	json.Unmarshal(rec.Body.Bytes(), &state)
@@ -142,5 +142,23 @@ func TestDrainUnknownBackend(t *testing.T) {
 		if rec := adminPost(set, path, "nonsense"); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s of a bad URL: status = %d, want 400", path, rec.Code)
 		}
+	}
+}
+
+func TestRestartedWorkerEndsDrain(t *testing.T) {
+	_, set, err := newMux(nil, config{policy: "round-robin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const u = "http://127.0.0.1:2"
+	register(t, set, `{"url":"`+u+`","instance":"old"}`)
+	adminPost(set, "/drain", u)
+	register(t, set, `{"url":"`+u+`","instance":"old"}`)
+	if !listBackends(t, set)[0].Draining {
+		t.Error("a heartbeat from the draining process ended the drain")
+	}
+	register(t, set, `{"url":"`+u+`","instance":"new"}`)
+	if listBackends(t, set)[0].Draining {
+		t.Error("still draining after a new process registered at the URL")
 	}
 }
