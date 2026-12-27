@@ -17,11 +17,17 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+
+	"github.com/garciaa047/inference-gateway/internal/graceful"
 	"github.com/garciaa047/inference-gateway/internal/heartbeat"
 	"github.com/garciaa047/inference-gateway/internal/wordpiece"
 )
@@ -202,28 +208,38 @@ func main() {
 	wk := &worker{tok: tok, batcher: b}
 	mux := wk.mux()
 	mux.Handle("GET /metrics", b.metrics.handler())
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
 	srv := &http.Server{
-		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	var rpc *grpc.Server
 	if *grpcAddr != "" {
 		ln, err := net.Listen("tcp", *grpcAddr)
 		if err != nil {
 			log.Fatal(err)
 		}
+		rpc = wk.grpcServer()
 		go func() {
 			log.Printf("gRPC listening on %s", *grpcAddr)
-			log.Fatal(wk.grpcServer().Serve(ln))
+			if err := rpc.Serve(ln); err != nil {
+				log.Fatal(err)
+			}
 		}()
 	}
 	// Registered only once the model is loaded, so the gateway never routes to a
 	// worker that can't answer yet.
-	if _, err := heartbeat.Start(*register, *advertise, *addr, *beat); err != nil {
+	leave, err := heartbeat.Start(*register, *advertise, *addr, *beat)
+	if err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("worker listening on %s (model %s, threads=%d, max-batch=%d, max-wait=%s, max-queue=%d)", *addr, *dir, *threads, *maxBatch, *maxWait, *maxQueue)
-	if err := srv.ListenAndServe(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
+	if err := graceful.Serve(ctx, srv, ln, rpc, leave); err != nil {
 		log.Fatal(err)
 	}
 }
