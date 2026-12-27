@@ -15,6 +15,10 @@ func steady(rate float64, d time.Duration) curve {
 	return curve{start: rate, end: rate, duration: d}
 }
 
+func always(body string) func() string {
+	return func() string { return body }
+}
+
 func TestRunSendsAtFixedRate(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +30,7 @@ func TestRunSendsAtFixedRate(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	results := run(srv.Client(), srv.URL, "hi", fixedSchedule(steady(100, 300*time.Millisecond)))
+	results := run(srv.Client(), srv.URL, always("hi"), fixedSchedule(steady(100, 300*time.Millisecond)))
 	elapsed := time.Since(start)
 
 	if len(results) != 30 || hits.Load() != 30 {
@@ -65,7 +69,7 @@ func TestRunDoesNotWaitForResponses(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for i, r := range run(srv.Client(), srv.URL, "", fixedSchedule(steady(100, n*10*time.Millisecond))) {
+	for i, r := range run(srv.Client(), srv.URL, always(""), fixedSchedule(steady(100, n*10*time.Millisecond))) {
 		if r.status != http.StatusOK {
 			t.Errorf("request %d: status = %d, want 200", i, r.status)
 		}
@@ -76,7 +80,7 @@ func TestRunServerDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
 
-	for i, r := range run(http.DefaultClient, srv.URL, "", fixedSchedule(steady(100, 30*time.Millisecond))) {
+	for i, r := range run(http.DefaultClient, srv.URL, always(""), fixedSchedule(steady(100, 30*time.Millisecond))) {
 		if r.status != 0 {
 			t.Errorf("request %d: status = %d, want 0", i, r.status)
 		}
@@ -96,7 +100,7 @@ func TestFirstByteOfStreamedResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res := run(srv.Client(), srv.URL, "", fixedSchedule(steady(10, 100*time.Millisecond)))[0]
+	res := run(srv.Client(), srv.URL, always(""), fixedSchedule(steady(10, 100*time.Millisecond)))[0]
 	if res.status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", res.status)
 	}

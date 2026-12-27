@@ -75,14 +75,15 @@ func poissonSchedule(c curve, rng *rand.Rand) []time.Duration {
 
 // run sends one request at each time in schedule and waits for all of them to finish.
 // It never waits for a response before sending the next request, so a slow server
-// doesn't lower the offered load.
-func run(client *http.Client, url, body string, schedule []time.Duration) []result {
+// doesn't lower the offered load. nextBody returns the body for each request in turn.
+func run(client *http.Client, url string, nextBody func() string, schedule []time.Duration) []result {
 	results := make([]result, len(schedule))
 	start := time.Now()
 
 	var wg sync.WaitGroup
 	for i, offset := range schedule {
 		due := start.Add(offset)
+		body := nextBody()
 		time.Sleep(time.Until(due))
 		wg.Add(1)
 		go func() {
@@ -240,6 +241,11 @@ func main() {
 	duration := flag.Duration("duration", 10*time.Second, "how long to send requests")
 	timeout := flag.Duration("timeout", 30*time.Second, "timeout per request")
 	body := flag.String("body", `{"inputs": ["hello world"]}`, "JSON request body")
+	prefixes := flag.Int("prefixes", 0, "send streamed completions instead of -body, with prompts that start with one of this many shared prefixes (0 disables)")
+	prefixWords := flag.Int("prefix-words", 200, "words in each shared prefix")
+	prefixSkew := flag.Float64("prefix-skew", 0, "how uneven the use of the prefixes is, as a Zipf exponent (0 = all equal)")
+	model := flag.String("model", "sim", "model name in completion requests")
+	maxTokens := flag.Int("max-tokens", 32, "tokens to ask for in completion requests")
 	csvPath := flag.String("csv", "", "if set, write one row per request to this CSV file")
 	flag.Parse()
 
@@ -252,6 +258,17 @@ func main() {
 		os.Exit(2)
 	}
 
+	rng := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+	nextBody := func() string { return *body }
+	if *prefixes != 0 {
+		cfg := promptConfig{prefixes: *prefixes, words: *prefixWords, skew: *prefixSkew, model: *model, maxTokens: *maxTokens}
+		if err := cfg.validate(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		nextBody = newPrompts(cfg, rng).next
+	}
+
 	// The default transport keeps only two idle connections per host, which would make
 	// most requests open a new one.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -261,11 +278,11 @@ func main() {
 
 	schedule := fixedSchedule(load)
 	if *arrival == "poisson" {
-		schedule = poissonSchedule(load, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+		schedule = poissonSchedule(load, rng)
 	}
 
 	start := time.Now()
-	results := run(client, *url, *body, schedule)
+	results := run(client, *url, nextBody, schedule)
 	printSummary(os.Stdout, results, time.Since(start))
 	if *csvPath != "" {
 		if err := saveCSV(*csvPath, results); err != nil {
