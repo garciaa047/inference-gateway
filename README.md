@@ -187,7 +187,19 @@ go run ./cmd/loadgen -url http://localhost:8080/embed -rate 100 -duration 10s
 
 `-arrival poisson` spaces requests randomly instead of evenly, `-ramp-to` changes the
 rate linearly from `-rate` to the given value over the run, and `-csv` writes one row per
-request. Plot one or more CSV files (needs Python with matplotlib):
+request. `-seed` repeats the same arrival times and prompts in another run.
+
+To load a pool of LLM workers, `-prefixes` sends streamed completions instead. Each prompt
+starts with one of that many shared prefixes, like the system prompts of different
+applications. `-prefix-words` sets their length, `-prefix-skew` makes some more popular
+than others, and `-max-tokens` limits the answer. The time to the first byte is reported
+next to the total latency:
+
+```
+go run ./cmd/loadgen -url http://localhost:8080/v1/completions -prefixes 20 -prefix-skew 1
+```
+
+Plot one or more CSV files (needs Python with matplotlib):
 
 ```
 go run ./cmd/loadgen -rate 100 -ramp-to 1000 -duration 60s -arrival poisson -csv run.csv

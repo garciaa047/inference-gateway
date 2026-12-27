@@ -246,6 +246,7 @@ func main() {
 	prefixSkew := flag.Float64("prefix-skew", 0, "how uneven the use of the prefixes is, as a Zipf exponent (0 = all equal)")
 	model := flag.String("model", "sim", "model name in completion requests")
 	maxTokens := flag.Int("max-tokens", 32, "tokens to ask for in completion requests")
+	seed := flag.Uint64("seed", 0, "seed for the arrival times and prompts, to repeat a run exactly (0 picks a random one)")
 	csvPath := flag.String("csv", "", "if set, write one row per request to this CSV file")
 	flag.Parse()
 
@@ -258,7 +259,9 @@ func main() {
 		os.Exit(2)
 	}
 
-	rng := rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+	if *seed == 0 {
+		*seed = rand.Uint64()
+	}
 	nextBody := func() string { return *body }
 	if *prefixes != 0 {
 		cfg := promptConfig{prefixes: *prefixes, words: *prefixWords, skew: *prefixSkew, model: *model, maxTokens: *maxTokens}
@@ -266,7 +269,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		nextBody = newPrompts(cfg, rng).next
+		nextBody = newPrompts(cfg, rand.New(rand.NewPCG(*seed, 1))).next
 	}
 
 	// The default transport keeps only two idle connections per host, which would make
@@ -278,7 +281,7 @@ func main() {
 
 	schedule := fixedSchedule(load)
 	if *arrival == "poisson" {
-		schedule = poissonSchedule(load, rng)
+		schedule = poissonSchedule(load, rand.New(rand.NewPCG(*seed, 2)))
 	}
 
 	start := time.Now()
