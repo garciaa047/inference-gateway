@@ -270,3 +270,14 @@ func TestEjectGateAllowsAnotherOnceOneReturns(t *testing.T) {
 		t.Fatal("ejection refused after the first one ended")
 	}
 }
+
+func TestEjectGateDoesNotCountDrainingBackends(t *testing.T) {
+	ua, _ := url.Parse("http://a:9000")
+	ub, _ := url.Parse("http://b:9000")
+	a, b := &balancer.Backend{URL: ua}, &balancer.Backend{URL: ub}
+	gate := &ejectGate{backends: func() []*balancer.Backend { return []*balancer.Backend{a, b} }, fraction: 0.5}
+	a.SetDraining(true)
+	if gate.eject(b, time.Now().Add(time.Hour)) {
+		t.Error("ejected the only backend that still takes requests")
+	}
+}

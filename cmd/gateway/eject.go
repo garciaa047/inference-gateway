@@ -96,14 +96,18 @@ func (g *ejectGate) eject(b *balancer.Backend, t time.Time) bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	all := g.backends()
-	n := 1 // b itself
-	for _, o := range all {
-		if o != b && o.Ejected() {
+	// Draining backends get no requests, so they can't stand in for ejected ones.
+	total, n := 1, 1 // b itself
+	for _, o := range g.backends() {
+		if o == b || o.Draining() {
+			continue
+		}
+		total++
+		if o.Ejected() {
 			n++
 		}
 	}
-	if float64(n) > g.fraction*float64(len(all)) {
+	if float64(n) > g.fraction*float64(total) {
 		return false
 	}
 	b.EjectUntil(t)
