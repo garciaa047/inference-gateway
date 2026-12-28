@@ -168,6 +168,23 @@ curl -X POST localhost:8090/undrain -d '{"url": "http://localhost:9000"}'
 
 The admin port has no login, so keep it off public networks.
 
+### Model versions
+
+With `-postgres-url` the admin port also keeps a list of the versions of each model, in
+Postgres. The gateway creates its tables itself, and serves requests whether or not Postgres
+is up:
+
+```
+go run ./cmd/gateway -admin-addr :8090 -postgres-url postgres://postgres@localhost:5432/postgres
+curl localhost:8090/models -d '{"model": "minilm", "version": "v1", "artifact": "models/v1"}'
+curl localhost:8090/models
+```
+
+Workers started with `-model` and `-model-version` report them when they register, and
+`/backends` shows them.
+
+The registry tests need a Postgres server and are skipped unless `TEST_POSTGRES_URL` is set.
+
 ### Docker
 
 To run the gateway with three fake workers (one of them slow) in Docker instead:
@@ -180,7 +197,7 @@ This also starts Prometheus on http://localhost:9090 and a Grafana dashboard on
 http://localhost:3000/d/gateway. The gateway listens on port 8080. Set `GATEWAY_PORT`,
 `PROMETHEUS_PORT` or `GRAFANA_PORT` to use other host ports. Compose also runs Redis;
 set `GATEWAY_RATE_LIMIT` to a number of requests per second per client to turn on rate
-limiting.
+limiting. The admin port is on http://localhost:8090 (`ADMIN_PORT`), with Postgres behind it.
 
 To run two real embedding workers behind a second gateway on port 8081 (set
 `MODEL_GATEWAY_PORT` to change it), add the `model` profile. Building the worker image
