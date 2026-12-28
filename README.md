@@ -190,6 +190,17 @@ downloads the model:
 docker compose --profile model up --build
 ```
 
+To run twenty simulated LLM workers behind a gateway on port 8082 (`LLM_GATEWAY_PORT`), with
+the pool described in `deploy/llm-pools.json`:
+
+```
+docker compose --profile llm up --build llm-gateway
+curl -N localhost:8082/v1/completions -d '{"model": "sim", "prompt": "hello", "max_tokens": 20, "stream": true}'
+```
+
+The workers are [llm-d-inference-sim](https://github.com/llm-d/llm-d-inference-sim): they
+answer with random text, at the speed and with the prompt cache set in `compose.yaml`.
+
 ### Load testing
 
 Send requests at a fixed rate and print a summary with latency percentiles:
