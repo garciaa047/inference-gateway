@@ -1,0 +1,32 @@
+[
+  {
+    "name": "llm",
+    "path": "/v1/",
+    "backends": [
+      "http://inference-gateway-sim-1:8000",
+      "http://inference-gateway-sim-2:8000",
+      "http://inference-gateway-sim-3:8000",
+      "http://inference-gateway-sim-4:8000",
+      "http://inference-gateway-sim-5:8000",
+      "http://inference-gateway-sim-6:8000",
+      "http://inference-gateway-sim-7:8000",
+      "http://inference-gateway-sim-8:8000",
+      "http://inference-gateway-sim-9:8000",
+      "http://inference-gateway-sim-10:8000",
+      "http://inference-gateway-sim-11:8000",
+      "http://inference-gateway-sim-12:8000",
+      "http://inference-gateway-sim-13:8000",
+      "http://inference-gateway-sim-14:8000",
+      "http://inference-gateway-sim-15:8000",
+      "http://inference-gateway-sim-16:8000",
+      "http://inference-gateway-sim-17:8000",
+      "http://inference-gateway-sim-18:8000",
+      "http://inference-gateway-sim-19:8000",
+      "http://inference-gateway-sim-20:8000"
+    ],
+    "policy": "p2c",
+    "timeout": "60s",
+    "health_path": "/health",
+    "max_in_flight": 512
+  }
+]
