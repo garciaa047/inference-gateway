@@ -106,3 +106,18 @@ func TestSilentBackendsExpire(t *testing.T) {
 		t.Errorf("%d backends after re-registering, want 3", n)
 	}
 }
+
+func TestBackendsShowReportedModel(t *testing.T) {
+	_, set, err := newMux(nil, config{policy: "round-robin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v1", "v2"} { // the worker is upgraded in place
+		register(t, set, `{"url":"http://127.0.0.1:2","instance":"`+version+`","model":"minilm","version":"`+version+`"}`)
+		rec := httptest.NewRecorder()
+		set.adminMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backends", nil))
+		if want := `"model":"minilm","version":"` + version + `"`; !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET /backends = %s, want %s in it", rec.Body, want)
+		}
+	}
+}

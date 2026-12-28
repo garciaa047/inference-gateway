@@ -20,9 +20,12 @@ func TestRunSendsHeartbeats(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/register" {
 			t.Errorf("got %s %s, want POST /register", r.Method, r.URL.Path)
 		}
-		var req struct{ URL, Instance string }
+		var req struct{ URL, Instance, Model, Version string }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL != "http://localhost:9000" {
 			t.Errorf("body url = %q (err %v), want http://localhost:9000", req.URL, err)
+		}
+		if req.Model != "minilm" || req.Version != "v2" {
+			t.Errorf("model = %q %q, want minilm v2", req.Model, req.Version)
 		}
 		if old := instance.Swap(req.Instance); req.Instance == "" || old != nil && old != req.Instance {
 			t.Errorf("instance = %q after %v, want the same ID every time", req.Instance, old)
@@ -40,7 +43,7 @@ func TestRunSendsHeartbeats(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, gw.Client(), admin, "http://localhost:9000", 10*time.Millisecond)
+		Run(ctx, gw.Client(), admin, Worker{URL: "http://localhost:9000", Model: "minilm", Version: "v2"}, 10*time.Millisecond)
 		close(done)
 	}()
 
@@ -70,7 +73,7 @@ func TestLeaveDrainsWorker(t *testing.T) {
 	}))
 	defer gw.Close()
 
-	leave, err := Start(gw.URL, "", ":9000", time.Hour)
+	leave, err := Start(gw.URL, Worker{}, ":9000", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +87,7 @@ func TestLeaveDrainsWorker(t *testing.T) {
 		t.Error("leave returned without draining")
 	}
 
-	leave, err = Start("", "", ":9000", time.Hour)
+	leave, err = Start("", Worker{}, ":9000", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

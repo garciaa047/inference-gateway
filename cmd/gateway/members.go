@@ -34,8 +34,10 @@ type target struct {
 
 type member struct {
 	target
-	static   bool      // from -backend
-	instance string    // process that sent the last heartbeat, empty if unknown
+	static   bool   // from -backend
+	instance string // process that sent the last heartbeat, empty if unknown
+	model    string // model and version it said it serves, empty if unknown
+	version  string
 	lastSeen time.Time // last registration or heartbeat
 	stop     context.CancelFunc
 }
@@ -58,17 +60,18 @@ func newMembers(build func(*url.URL) target, health healthConfig) *members {
 }
 
 // add puts a backend in the pool, or for one already there, records that it
-// was just heard from. It reports whether the backend is new. instance tells the
+// was just heard from. It reports whether the backend is new. req.Instance tells the
 // processes at one URL apart: a drain ends when a new one takes over, as after an
 // upgrade, but not on a heartbeat from the one being drained.
-func (m *members) add(u *url.URL, static bool, instance string) bool {
+func (m *members) add(u *url.URL, static bool, req backendRequest) bool {
 	key := u.String()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if mb, ok := m.byURL[key]; ok {
 		mb.lastSeen = m.now()
-		if instance != "" && instance != mb.instance {
-			mb.instance = instance
+		mb.model, mb.version = req.Model, req.Version
+		if req.Instance != "" && req.Instance != mb.instance {
+			mb.instance = req.Instance
 			if mb.backend.SetDraining(false) {
 				slog.Info("drained backend restarted", "backend", u.Redacted())
 			}
@@ -76,7 +79,7 @@ func (m *members) add(u *url.URL, static bool, instance string) bool {
 		return false
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	mb := &member{target: m.build(u), static: static, instance: instance, lastSeen: m.now(), stop: stop}
+	mb := &member{target: m.build(u), static: static, instance: req.Instance, model: req.Model, version: req.Version, lastSeen: m.now(), stop: stop}
 	m.byURL[key] = mb
 	m.pool.Add(mb.backend)
 	if m.health.interval > 0 {
@@ -140,8 +143,12 @@ func (m *members) setDraining(u *url.URL, on bool) *balancer.Backend {
 
 // backendRequest is the body of every POST on the admin port.
 type backendRequest struct {
-	URL      string `json:"url"`
-	Instance string `json:"instance"` // only when registering
+	URL string `json:"url"`
+
+	// Only when registering.
+	Instance string `json:"instance"`
+	Model    string `json:"model"`
+	Version  string `json:"version"`
 }
 
 // readBackend reads a request and the backend URL in it. If the body is no good it
@@ -166,7 +173,7 @@ func (m *members) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if m.add(u, false, req.Instance) {
+	if m.add(u, false, req) {
 		slog.Info("backend registered", "backend", u.Redacted())
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -178,17 +185,28 @@ type backendState struct {
 	Healthy  bool   `json:"healthy"` // passes its health checks and is not ejected
 	Draining bool   `json:"draining"`
 	InFlight int64  `json:"in_flight"`
+	Model    string `json:"model,omitempty"` // as reported by a worker that registered
+	Version  string `json:"version,omitempty"`
 }
 
-func stateOf(b *balancer.Backend) backendState {
-	return backendState{URL: b.URL.String(), Healthy: b.Healthy(), Draining: b.Draining(), InFlight: b.InFlight()}
+// state describes b, or returns false if it was removed in the meantime.
+func (m *members) state(b *balancer.Backend) (backendState, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mb, ok := m.byURL[b.URL.String()]
+	if !ok {
+		return backendState{}, false
+	}
+	return backendState{URL: b.URL.String(), Healthy: b.Healthy(), Draining: b.Draining(), InFlight: b.InFlight(), Model: mb.model, Version: mb.version}, true
 }
 
 // handleBackends serves GET /backends on the admin port.
 func (m *members) handleBackends(w http.ResponseWriter, r *http.Request) {
 	states := []backendState{} // not nil, so that no backends is [] in JSON
 	for _, b := range m.pool.Backends() {
-		states = append(states, stateOf(b))
+		if s, ok := m.state(b); ok {
+			states = append(states, s)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(states)
@@ -203,13 +221,17 @@ func (m *members) handleDrain(on bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		var s backendState
 		b := m.setDraining(u, on)
-		if b == nil {
+		if b != nil {
+			s, ok = m.state(b)
+		}
+		if b == nil || !ok {
 			http.Error(w, "no such backend", http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(stateOf(b))
+		json.NewEncoder(w).Encode(s)
 	}
 }
 

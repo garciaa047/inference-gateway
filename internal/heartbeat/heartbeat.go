@@ -18,14 +18,24 @@ import (
 	"time"
 )
 
+// Worker is what a worker tells the gateway about itself.
+type Worker struct {
+	URL     string `json:"url"`               // where the gateway reaches it
+	Model   string `json:"model,omitempty"`   // name of the model it serves
+	Version string `json:"version,omitempty"` // version of that model
+}
+
 // Run sends self to the gateway's admin URL now and then every interval until
 // ctx ends. A failed heartbeat is logged and tried again at the next tick.
-func Run(ctx context.Context, client *http.Client, admin *url.URL, self string, interval time.Duration) {
+func Run(ctx context.Context, client *http.Client, admin *url.URL, self Worker, interval time.Duration) {
 	endpoint := admin.JoinPath("register").String()
 	// The ID lets the gateway see that a worker was restarted at the same URL.
 	id := make([]byte, 8)
 	rand.Read(id)
-	body, _ := json.Marshal(map[string]string{"url": self, "instance": hex.EncodeToString(id)})
+	body, _ := json.Marshal(struct {
+		Worker
+		Instance string `json:"instance"`
+	}{self, hex.EncodeToString(id)})
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	up := false
@@ -36,7 +46,7 @@ func Run(ctx context.Context, client *http.Client, admin *url.URL, self string, 
 		}
 		// Log changes only, so a gateway that is down doesn't fill the log.
 		if err == nil && !up {
-			log.Printf("registered with %s as %s", endpoint, self)
+			log.Printf("registered with %s as %s", endpoint, self.URL)
 		}
 		if err != nil && (up || first) {
 			log.Printf("heartbeat to %s failed, retrying every %s: %v", endpoint, interval, err)
@@ -69,12 +79,12 @@ func send(ctx context.Context, client *http.Client, endpoint string, body []byte
 }
 
 // Start checks the flags a worker was given and, when admin is set, starts
-// sending heartbeats in the background. self may be empty; it is then derived
-// from the worker's listen address.
+// sending heartbeats in the background. self.URL may be empty; it is then
+// derived from the worker's listen address.
 //
 // The worker calls leave before it exits, to get no more requests. Heartbeats go on
 // after that, so the gateway keeps the backend while it finishes the ones it has.
-func Start(admin, self, listenAddr string, interval time.Duration) (leave func(), err error) {
+func Start(admin string, self Worker, listenAddr string, interval time.Duration) (leave func(), err error) {
 	if admin == "" {
 		return func() {}, nil
 	}
@@ -85,13 +95,13 @@ func Start(admin, self, listenAddr string, interval time.Duration) (leave func()
 	if interval <= 0 {
 		return nil, fmt.Errorf("heartbeat interval must be > 0")
 	}
-	if self == "" {
-		self = SelfURL(listenAddr)
+	if self.URL == "" {
+		self.URL = SelfURL(listenAddr)
 	}
 	client := &http.Client{Timeout: time.Second}
 	go Run(context.Background(), client, u, self, interval)
 	return func() {
-		body, _ := json.Marshal(map[string]string{"url": self})
+		body, _ := json.Marshal(map[string]string{"url": self.URL})
 		if err := send(context.Background(), client, u.JoinPath("drain").String(), body); err != nil {
 			log.Printf("could not tell the gateway to stop sending requests: %v", err)
 		}

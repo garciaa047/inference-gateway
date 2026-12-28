@@ -103,6 +103,8 @@ func main() {
 	hangRate := flag.Float64("hang-rate", 0, "fraction of requests that never get an answer (held until the client gives up)")
 	register := flag.String("register", "", "gateway admin URL to register with and send heartbeats to (empty disables)")
 	advertise := flag.String("advertise", "", "URL the gateway should use to reach this worker (default: from -addr)")
+	model := flag.String("model", "", "name of the model served, reported to the gateway when registering")
+	version := flag.String("model-version", "", "version of that model, reported with -model")
 	beat := flag.Duration("heartbeat", 2*time.Second, "time between heartbeats")
 	crashAfter := flag.Duration("crash-after", 0, "exit with an error this long after starting, like a crashed worker (0 = never)")
 	flag.Parse()
@@ -148,7 +150,7 @@ func main() {
 		}()
 	}
 
-	leave, err := heartbeat.Start(*register, *advertise, *addr, *beat)
+	leave, err := heartbeat.Start(*register, heartbeat.Worker{URL: *advertise, Model: *model, Version: *version}, *addr, *beat)
 	if err != nil {
 		log.Fatal(err)
 	}

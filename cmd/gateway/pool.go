@@ -97,7 +97,7 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 		return nil, nil, err
 	}
 	for _, u := range urls {
-		set.add(u, true, "")
+		set.add(u, true, backendRequest{})
 	}
 	var key func(body []byte) uint64
 	if cfg.policy == prefixPolicy {

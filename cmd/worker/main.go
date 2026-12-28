@@ -177,6 +177,8 @@ func main() {
 	maxQueue := flag.Int("max-queue", 256, "requests that may wait for the model; more get 503")
 	register := flag.String("register", "", "gateway admin URL to register with and send heartbeats to (empty disables)")
 	advertise := flag.String("advertise", "", "URL the gateway should use to reach this worker (default: from -addr)")
+	model := flag.String("model", "", "name of the model served, reported to the gateway when registering")
+	version := flag.String("model-version", "", "version of that model, reported with -model")
 	beat := flag.Duration("heartbeat", 2*time.Second, "time between heartbeats")
 	flag.Parse()
 	if *maxBatch < 1 {
@@ -232,7 +234,7 @@ func main() {
 	}
 	// Registered only once the model is loaded, so the gateway never routes to a
 	// worker that can't answer yet.
-	leave, err := heartbeat.Start(*register, *advertise, *addr, *beat)
+	leave, err := heartbeat.Start(*register, heartbeat.Worker{URL: *advertise, Model: *model, Version: *version}, *addr, *beat)
 	if err != nil {
 		log.Fatal(err)
 	}

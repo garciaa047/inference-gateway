@@ -69,7 +69,7 @@ func TestDrainFinishesRequestsInFlight(t *testing.T) {
 	<-arrived
 
 	other, otherHits := countingServer(t, func(w http.ResponseWriter, r *http.Request) {})
-	set.add(other, true, "")
+	set.add(other, true, backendRequest{})
 	rec := adminPost(set, "/drain", old.String())
 	var state backendState
 	json.Unmarshal(rec.Body.Bytes(), &state)
