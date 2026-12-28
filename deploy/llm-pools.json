@@ -24,7 +24,7 @@
       "http://inference-gateway-sim-19:8000",
       "http://inference-gateway-sim-20:8000"
     ],
-    "policy": "p2c",
+    "policy": "prefix-hash",
     "timeout": "60s",
     "health_path": "/health",
     "max_in_flight": 512
