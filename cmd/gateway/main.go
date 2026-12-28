@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/garciaa047/inference-gateway/internal/registry"
 )
 
 // statusClientClosed is the status recorded when the client went away before the
@@ -216,6 +218,7 @@ func main() {
 	redisAddr := flag.String("redis-addr", "", "Redis address for rate limiting, e.g. localhost:6379 (empty disables)")
 	rateLimit := flag.Int("rate-limit", 0, "requests each client may send per -rate-window (0 disables; needs -redis-addr)")
 	rateWindow := flag.Duration("rate-window", time.Second, "length of a rate limit window")
+	postgresURL := flag.String("postgres-url", "", "Postgres URL for the registry of model versions, e.g. postgres://user@localhost:5432/gateway (empty disables; needs -admin-addr)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -260,6 +263,9 @@ func main() {
 		}
 		limiter = newRateLimiter(newRedisClient(*redisAddr), *rateLimit, *rateWindow)
 	}
+	if *postgresURL != "" && *adminAddr == "" {
+		fatal("-postgres-url needs -admin-addr")
+	}
 	var backends []*url.URL
 	if *backendFlag != "" {
 		var err error
@@ -296,9 +302,18 @@ func main() {
 			fatal("-heartbeat-ttl must be > 0")
 		}
 		go set.expireEvery(context.Background(), *heartbeatTTL)
+		adminMux := set.adminMux()
+		if *postgresURL != "" {
+			reg, err := registry.Open(context.Background(), *postgresURL)
+			if err != nil {
+				fatal("-postgres-url: " + err.Error())
+			}
+			go migrateRetry(context.Background(), reg.Migrate, 2*time.Second)
+			handleModels(adminMux, reg)
+		}
 		admin := &http.Server{
 			Addr:              *adminAddr,
-			Handler:           set.adminMux(),
+			Handler:           adminMux,
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 		go func() {
