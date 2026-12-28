@@ -11,20 +11,33 @@ services:
       - -backend=http://worker1:9000,http://worker2:9000,http://worker3:9000
       - -policy=least-conn
       - -redis-addr=redis:6379
+      - -admin-addr=:8090
+      - -postgres-url=postgres://gateway@postgres:5432/gateway
       # Requests per second per client; 0 (the default) turns rate limiting off.
       - -rate-limit=${GATEWAY_RATE_LIMIT:-0}
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
+      - "127.0.0.1:${ADMIN_PORT:-8090}:8090"
     depends_on:
       - worker1
       - worker2
       - worker3
       - redis
+      - postgres
 
   # Shared rate limit counts. Nothing is kept on disk; counts only live for a window.
   redis:
     image: redis:7.4.2-alpine
     command: redis-server --save "" --appendonly no
+
+  # Model versions. No password, because only the other containers can reach it.
+  postgres:
+    image: postgres:17.5-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
 
   worker1:
     build: &worker
@@ -128,3 +141,6 @@ services:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     depends_on:
       - prometheus
+
+volumes:
+  postgres-data:
