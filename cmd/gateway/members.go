@@ -15,7 +15,10 @@ import (
 // members keeps track of the gateway's backends: the ones given with -backend
 // and the ones that registered themselves over the admin port.
 type members struct {
-	pool   *balancer.Pool
+	pool   *balancer.Pool // all backends; each one is also in stable or canary
+	stable *balancer.Pool
+	canary *balancer.Pool // serving the version that split has as its canary
+	split  *split
 	build  func(u *url.URL) target
 	drop   func(u *url.URL) // called after a backend is removed; may be nil
 	health healthConfig
@@ -34,9 +37,10 @@ type target struct {
 
 type member struct {
 	target
-	static   bool   // from -backend
-	instance string // process that sent the last heartbeat, empty if unknown
-	model    string // model and version it said it serves, empty if unknown
+	group    *balancer.Pool // members.stable or members.canary
+	static   bool           // from -backend
+	instance string         // process that sent the last heartbeat, empty if unknown
+	model    string         // model and version it said it serves, empty if unknown
 	version  string
 	lastSeen time.Time // last registration or heartbeat
 	stop     context.CancelFunc
@@ -52,6 +56,9 @@ type healthConfig struct {
 func newMembers(build func(*url.URL) target, health healthConfig) *members {
 	return &members{
 		pool:   balancer.NewPool(),
+		stable: balancer.NewPool(),
+		canary: balancer.NewPool(),
+		split:  &split{},
 		build:  build,
 		health: health,
 		now:    time.Now,
@@ -70,6 +77,7 @@ func (m *members) add(u *url.URL, static bool, req backendRequest) bool {
 	if mb, ok := m.byURL[key]; ok {
 		mb.lastSeen = m.now()
 		mb.model, mb.version = req.Model, req.Version
+		m.place(mb, m.split.current.Load())
 		if req.Instance != "" && req.Instance != mb.instance {
 			mb.instance = req.Instance
 			if mb.backend.SetDraining(false) {
@@ -82,6 +90,7 @@ func (m *members) add(u *url.URL, static bool, req backendRequest) bool {
 	mb := &member{target: m.build(u), static: static, instance: req.Instance, model: req.Model, version: req.Version, lastSeen: m.now(), stop: stop}
 	m.byURL[key] = mb
 	m.pool.Add(mb.backend)
+	m.place(mb, m.split.current.Load())
 	if m.health.interval > 0 {
 		go checkHealth(ctx, mb.check, mb.backend, m.health.interval)
 	}
@@ -100,6 +109,7 @@ func (m *members) expire(ttl time.Duration) {
 		}
 		delete(m.byURL, key)
 		m.pool.Remove(mb.backend)
+		mb.group.Remove(mb.backend)
 		mb.stop()
 		if mb.close != nil {
 			mb.close()
@@ -243,5 +253,8 @@ func (m *members) adminMux() *http.ServeMux {
 	mux.HandleFunc("GET /backends", m.handleBackends)
 	mux.HandleFunc("POST /drain", m.handleDrain(true))
 	mux.HandleFunc("POST /undrain", m.handleDrain(false))
+	mux.HandleFunc("GET /canary", m.handleCanary)
+	mux.HandleFunc("POST /canary", m.handleSetCanary)
+	mux.HandleFunc("DELETE /canary", m.handleEndCanary)
 	return mux
 }

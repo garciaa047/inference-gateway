@@ -92,8 +92,11 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 	if cfg.eject.maxFraction > 0 {
 		gate = &ejectGate{backends: set.pool.Backends, fraction: cfg.eject.maxFraction}
 	}
-	bal, err := balancer.New(cfg.policy, set.pool, cfg.load)
-	if err != nil {
+	var err error
+	if set.split.stable, err = balancer.New(cfg.policy, set.stable, cfg.load); err != nil {
+		return nil, nil, err
+	}
+	if set.split.canary, err = balancer.New(cfg.policy, set.canary, cfg.load); err != nil {
 		return nil, nil, err
 	}
 	for _, u := range urls {
@@ -115,7 +118,7 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 			defer cancel()
 			r = r.WithContext(ctx)
 		}
-		forward(w, r, bal, key, retry, hedge)
+		forward(w, r, set.split, key, retry, hedge)
 	})
 	return h, set, nil
 }
