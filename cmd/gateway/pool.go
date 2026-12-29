@@ -52,7 +52,9 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 	hedge := cfg.hedge
 	hedge.hedges = m.hedges
 
-	var gate *ejectGate // set below, once the pool exists
+	// Set below, once the pool exists.
+	var gate *ejectGate
+	var set *members
 	probes := &http.Client{Timeout: cfg.health.timeout}
 	healthPath := cfg.health.path
 	if healthPath == "" {
@@ -84,10 +86,10 @@ func newPool(urls []*url.URL, cfg config, transport http.RoundTripper, m *metric
 			e.gate = gate
 			h = e.wrap(h)
 		}
-		b.Handler = m.instrument(u.Redacted(), h)
+		b.Handler = m.instrument(u.Redacted(), set.watch(b, h))
 		return t
 	}
-	set := newMembers(build, cfg.health)
+	set = newMembers(build, cfg.health)
 	set.drop = func(u *url.URL) { m.forget(u.Redacted()) }
 	if cfg.eject.maxFraction > 0 {
 		gate = &ejectGate{backends: set.pool.Backends, fraction: cfg.eject.maxFraction}

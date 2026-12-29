@@ -130,6 +130,7 @@ func TestCanaryRequests(t *testing.T) {
 		{"POST", `{"model":"m","weight":0.1}`, http.StatusBadRequest},
 		{"POST", `{"model":"m","version":"v2"}`, http.StatusBadRequest},
 		{"POST", `{"model":"m","version":"v2","weight":1.1}`, http.StatusBadRequest},
+		{"POST", `{"model":"m","version":"v2","weight":0.1,"max_errors":2}`, http.StatusBadRequest},
 		{"POST", `{"model":"m","version":"v2","weight":0.1}`, http.StatusOK},
 		{"POST", `{"model":"m","version":"v2","weight":0.5}`, http.StatusOK},
 		{"POST", `{"model":"m","version":"v3","weight":0.1}`, http.StatusConflict},
@@ -139,7 +140,7 @@ func TestCanaryRequests(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.body, rec.Code, tc.want)
 		}
 	}
-	if got, want := strings.TrimSpace(canaryCall(set, "GET", "").Body.String()), `{"model":"m","version":"v2","weight":0.5,"backends":0}`; got != want {
+	if got, want := strings.TrimSpace(canaryCall(set, "GET", "").Body.String()), `{"model":"m","version":"v2","weight":0.5,"max_errors":0.1,"rolled_back":false,"backends":0,"canary":{"requests":0,"errors":0},"stable":{"requests":0,"errors":0}}`; got != want {
 		t.Errorf("GET /canary = %s, want %s", got, want)
 	}
 }
