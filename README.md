@@ -195,6 +195,21 @@ The command is yours to write. It finds the worker to replace in `BACKEND_URL` a
 start in `MODEL` and `MODEL_VERSION`. The rollout stops at the first worker that fails or is
 not ready within `-timeout` (default `1m`); run it again to go on from there.
 
+To try a version on a share of the requests first, make it the canary, then start one or more
+workers that report it:
+
+```
+curl localhost:8090/canary -d '{"model": "minilm", "version": "v2", "weight": 0.1}'
+curl localhost:8090/canary
+curl -X DELETE localhost:8090/canary
+```
+
+A request that fails on the canary is retried on the other workers. The canary is rolled back,
+so it gets no more requests, once at least 5 of its requests failed in the last 30 seconds and
+its error rate is more than `max_errors` (default `0.1`) above that of the other workers.
+Posting it again gives it another chance. `DELETE` turns its workers into ordinary ones; do that
+before upgrading the rest with `rollout`.
+
 The registry tests need a Postgres server and are skipped unless `TEST_POSTGRES_URL` is set.
 
 ### Docker
