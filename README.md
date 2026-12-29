@@ -183,6 +183,18 @@ curl localhost:8090/models
 Workers started with `-model` and `-model-version` report them when they register, and
 `/backends` shows them.
 
+To upgrade the workers of a model without dropping requests, use `rollout`. One worker at a
+time, it drains the worker, runs the given command to replace it, and waits until the gateway
+sees the new version healthy at the same URL:
+
+```
+go run ./cmd/rollout -admin http://localhost:8090 -model minilm -to v2 -- ./replace.sh
+```
+
+The command is yours to write. It finds the worker to replace in `BACKEND_URL` and what to
+start in `MODEL` and `MODEL_VERSION`. The rollout stops at the first worker that fails or is
+not ready within `-timeout` (default `1m`); run it again to go on from there.
+
 The registry tests need a Postgres server and are skipped unless `TEST_POSTGRES_URL` is set.
 
 ### Docker
