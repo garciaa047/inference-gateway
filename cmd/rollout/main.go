@@ -47,6 +47,9 @@ type rollout struct {
 // the first one that fails, so a bad version takes down one worker at most. Run again,
 // it skips the workers that are done.
 func (r *rollout) run(ctx context.Context) error {
+	if err := r.noCanary(ctx); err != nil {
+		return err
+	}
 	all, err := r.backends(ctx)
 	if err != nil {
 		return err
@@ -74,6 +77,20 @@ func (r *rollout) run(ctx context.Context) error {
 		log.Printf("%s upgraded from %q in %s", b.URL, b.Version, time.Since(start).Round(time.Millisecond))
 	}
 	return nil
+}
+
+// noCanary returns an error if the gateway has a canary. Upgraded workers would join
+// it and share its few requests, while the shrinking rest gets all others.
+func (r *rollout) noCanary(ctx context.Context) error {
+	var c struct{ Model, Version string }
+	err := r.call(ctx, http.MethodGet, "canary", nil, &c)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%s %s is running as a canary, end that first", c.Model, c.Version)
 }
 
 // upgrade replaces the worker at one URL.
@@ -184,6 +201,8 @@ func (r *rollout) post(ctx context.Context, path, target string) error {
 	return r.call(ctx, http.MethodPost, path, body, nil)
 }
 
+var errNotFound = errors.New("not found")
+
 // call sends a request to the admin port and decodes the answer into out, if not nil.
 func (r *rollout) call(ctx context.Context, method, path string, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, r.admin.JoinPath(path).String(), bytes.NewReader(body))
@@ -197,6 +216,9 @@ func (r *rollout) call(ctx context.Context, method, path string, body []byte, ou
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("/%s: %w: %s", path, errNotFound, strings.TrimSpace(string(msg)))
+		}
 		return fmt.Errorf("gateway answered %s to /%s: %s", resp.Status, path, strings.TrimSpace(string(msg)))
 	}
 	if out == nil {

@@ -19,6 +19,7 @@ import (
 type fakeGateway struct {
 	mu       sync.Mutex
 	backends []*backend
+	canary   string // answer to GET /canary, empty for none
 	events   []string
 }
 
@@ -41,6 +42,10 @@ func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				b.InFlight-- // one request finishes between polls
 			}
 		}
+		return
+	}
+	if r.URL.Path == "/canary" && g.canary != "" {
+		w.Write([]byte(g.canary))
 		return
 	}
 	var req struct{ URL string }
@@ -146,6 +151,19 @@ func TestRolloutKeepsTheLastUsableBackend(t *testing.T) {
 	}}
 	if err := newRollout(t, g).run(context.Background()); err == nil {
 		t.Error("no error although no other backend could take the requests")
+	}
+	if len(g.events) != 0 {
+		t.Errorf("events = %q, want none", g.events)
+	}
+}
+
+func TestRolloutRefusesDuringCanary(t *testing.T) {
+	g := &fakeGateway{canary: `{"model":"m","version":"v2","weight":0.1}`, backends: []*backend{
+		{URL: "a", Healthy: true, Model: "m", Version: "v1"},
+		{URL: "b", Healthy: true, Model: "m", Version: "v1"},
+	}}
+	if err := newRollout(t, g).run(context.Background()); err == nil || !strings.Contains(err.Error(), "canary") {
+		t.Errorf("err = %v, want one about the canary", err)
 	}
 	if len(g.events) != 0 {
 		t.Errorf("events = %q, want none", g.events)
